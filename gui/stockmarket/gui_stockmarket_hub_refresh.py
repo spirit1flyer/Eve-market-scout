@@ -49,6 +49,39 @@ def _fmt_until(dt_utc, now_utc=None) -> str:
     return f"in {h}h {m}m" if m else f"in {h}h"
 
 
+_TREND_REF_CACHE = {"value": None, "at": 0.0}
+_TREND_REF_TTL_SECONDS = 600
+
+
+def trend_reference_date(esi_records=None):
+    """'Today' for an item's 7d-vs-30d trend: the newest day we have data for.
+
+    The everef archive lags 1-4 days. Anchoring the 7d window at the wall
+    clock leaves only 3-6 real days in it, skewing the trend. Use the
+    history DB's latest date (cached 10 min; same anchor the leading
+    indicators use), or the item's newest ESI-merged day if that is later.
+    Returns None (wall clock) if neither is known.
+    """
+    import time
+    now = time.monotonic()
+    if now - _TREND_REF_CACHE["at"] > _TREND_REF_TTL_SECONDS:
+        try:
+            from analytics.leading_indicators_batch import get_reference_date
+            _TREND_REF_CACHE["value"] = get_reference_date()
+        except Exception as e:
+            print(f"[StockMarket] trend reference date lookup failed: {e}")
+            _TREND_REF_CACHE["value"] = None
+        _TREND_REF_CACHE["at"] = now
+    ref = _TREND_REF_CACHE["value"]
+    esi_latest = max(
+        (str(r.get("date"))[:10] for r in (esi_records or []) if r.get("date")),
+        default=None,
+    )
+    if esi_latest and (ref is None or esi_latest > ref):
+        return esi_latest
+    return ref
+
+
 class HubPanelRefreshMixin:
     """Display-refresh cycle for a single hub panel.
 
@@ -208,7 +241,9 @@ class HubPanelRefreshMixin:
 
                     trend_pct = None
                     if merged and len(merged) >= 7:
-                        stats = parse_history_stats(merged)
+                        stats = parse_history_stats(
+                            merged, trend_reference_date(esi_records)
+                        )
                         if stats.avg_price_7d > 0 and stats.avg_price_30d > 0:
                             trend_pct = (
                                 (stats.avg_price_7d - stats.avg_price_30d)

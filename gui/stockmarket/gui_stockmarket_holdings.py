@@ -655,7 +655,8 @@ class HoldingsPanel:
         if not merged or len(merged) < 7:
             return None
 
-        stats = parse_history_stats(merged)
+        from gui.stockmarket.gui_stockmarket_hub_refresh import trend_reference_date
+        stats = parse_history_stats(merged, trend_reference_date(esi_records))
         if stats.avg_price_7d <= 0 or stats.avg_price_30d <= 0:
             return None
 
