@@ -13,6 +13,7 @@ from typing import Optional, Callable, Dict, List, TYPE_CHECKING
 from core.config import get_hub_config
 from sde.sde_manager import get_sde_manager
 from scanning.scanner_common import parse_history_stats
+from analytics.stockmarket_targets import stability_threshold_pct as _stab_pct
 
 # Import from split modules
 from gui.stockmarket.gui_stockmarket_holdings_data import HoldingEntry, HoldingsManager, net_unrealized
@@ -464,9 +465,9 @@ class HoldingsPanel:
             # Calculate signal
             sig = ""
             if current_price > 0 and profile:
-                if current_price < profile.weighted_p_low:
+                if current_price < profile.buy_target:
                     sig = "[B]"
-                elif current_price > profile.weighted_p_high:
+                elif current_price > profile.sell_target:
                     sig = "[S]"
             
             # Calculate unrealized profit
@@ -500,8 +501,8 @@ class HoldingsPanel:
                 self._format_isk(entry.average_cost) if entry.average_cost > 0 else "--",
                 self._format_isk(current_price) if current_price > 0 else "--",
                 profit_str,
-                self._format_isk(profile.weighted_p_low) if profile else "--",
-                self._format_isk(profile.weighted_p_high) if profile else "--",
+                self._format_isk(profile.buy_target) if profile else "--",
+                self._format_isk(profile.sell_target) if profile else "--",
                 self._format_isk(profile.hist_min) if profile and profile.hist_min > 0 else "--",
                 self._format_isk(profile.hist_max) if profile and profile.hist_max > 0 else "--",
                 self._format_isk(profile.avg_daily_volume) if profile and profile.avg_daily_volume > 0 else "--",
@@ -509,8 +510,8 @@ class HoldingsPanel:
             )
             
             self._row_raw[str(entry.type_id)] = (
-                profile.weighted_p_low if profile else 0,
-                profile.weighted_p_high if profile else 0,
+                profile.buy_target if profile else 0,
+                profile.sell_target if profile else 0,
                 entry.average_cost, entry.quantity_held,
             )
             self.tree.insert(
@@ -591,7 +592,6 @@ class HoldingsPanel:
         
         years = sorted(yearly_stats.keys(), reverse=True)
         floors = [yearly_stats[y].p_low for y in years[:3]]
-        
         if len(floors) < 2:
             return "trend_none"
         
@@ -607,7 +607,7 @@ class HoldingsPanel:
             avg_floor = sum(floors) / len(floors)
             if avg_floor > 0:
                 max_deviation = max(abs(f - avg_floor) / avg_floor * 100 for f in floors)
-                if max_deviation <= 15:
+                if max_deviation <= _stab_pct():
                     return "trend_stable"
         
         return "trend_none"
@@ -673,9 +673,9 @@ class HoldingsPanel:
             if self.sort_column == "sig":
                 # Sort by signal: [B] first, then [S], then empty
                 if current_price > 0 and profile:
-                    if current_price < profile.weighted_p_low:
+                    if current_price < profile.buy_target:
                         return 0  # [B] first
-                    elif current_price > profile.weighted_p_high:
+                    elif current_price > profile.sell_target:
                         return 1  # [S] second
                 return 2  # No signal last
             elif self.sort_column == "name":
@@ -695,9 +695,9 @@ class HoldingsPanel:
                     return self._net_unrealized(current_price, entry.average_cost, entry.quantity_held)
                 return -9999999
             elif self.sort_column == "target_buy":
-                return profile.weighted_p_low if profile else 0
+                return profile.buy_target if profile else 0
             elif self.sort_column == "target_sell":
-                return profile.weighted_p_high if profile else 0
+                return profile.sell_target if profile else 0
             elif self.sort_column == "hist_min":
                 return profile.hist_min if profile else 0
             elif self.sort_column == "hist_max":

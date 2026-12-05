@@ -34,6 +34,7 @@ import time
 from typing import Callable, Dict, Optional
 
 from core.item_filters import filter_expired_profiles
+from analytics.stockmarket_targets import stability_threshold_pct as _stab_pct
 
 
 # =============================================================================
@@ -70,7 +71,7 @@ def classify_floor_trend(yearly_stats: dict) -> str:
             max_dev = max(
                 abs(f - avg_floor) / avg_floor * 100 for f in floors
             )
-            if max_dev <= 15:
+            if max_dev <= _stab_pct():
                 return "low"
 
     return "none"

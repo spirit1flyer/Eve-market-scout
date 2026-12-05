@@ -20,6 +20,7 @@ from core.config import (
 from core.api import ESIClient
 from core.calculate import TradingSkills, DEFAULT_SKILLS
 from core.item_filters import filter_expired_orders
+from scanning.scanner_scope import scope_orders
 
 from scanning.scanner_common import Candidate, ScanResult, Deal
 from scanning.scanner_steals import process_steals
@@ -86,7 +87,8 @@ class MarketScanner:
         max_cost=None,
         min_margin_percent=None,
         min_daily_volume=None,
-        refresh_jita: bool = False
+        refresh_jita: bool = False,
+        include_nearby: bool = True,
     ) -> ScanResult:
         """
         Scan market and categorize deals (same-station mode).
@@ -126,23 +128,18 @@ class MarketScanner:
         )
         print(f"{hub_name} orders: {len(local_orders)}, unique types: {len(set(o['type_id'] for o in local_orders))}")
 
-        update("Checking system security...", 15)
-        system_ids = list(set(o.get("system_id") for o in local_orders if o.get("system_id")))
-        await self.client.build_valid_systems_cache(progress_callback, system_ids)
-
-        update("Filtering to high-sec...", 25)
-        valid_systems = set(self.client.valid_systems)
-        # Structures are user-chosen hubs; respect their home system regardless
-        # of security (player structures commonly live in low/null/WH space).
-        if self.hub_config.get("type") == "structure":
-            sys_id = self.hub_config.get("system_id")
-            if sys_id:
-                valid_systems.add(sys_id)
-        local_orders_filtered = [o for o in local_orders if o.get("system_id") in valid_systems]
+        # Scope: hub + high-sec within the jump radius (HS-only routes, across
+        # regions; include_nearby=False when Hub Only is on). The hub's own
+        # system is always in scope, so structures in low/null keep their book.
+        hub_book = local_orders
+        update("Finding nearby high-sec stations...", 15)
+        local_orders, local_orders_filtered = await scope_orders(
+            self.client, self.hub_key, hub_book, include_nearby, update, 20
+        )
 
         # Jita orders - when scanning Jita, reuse local orders as reference
         if is_jita:
-            jita_orders = local_orders
+            jita_orders = hub_book
         else:
             update("Loading Jita reference...", 30)
             jita_orders = await self.client.get_jita_reference(refresh=refresh_jita)
@@ -311,7 +308,8 @@ class MarketScanner:
         min_guaranteed_volume: int = 1,
         refresh_data: bool = False,
         buyer_skills: TradingSkills = None,
-        seller_skills: TradingSkills = None
+        seller_skills: TradingSkills = None,
+        include_nearby: bool = True,
     ) -> CrossHubScanResult:
         """
         Scan for cross-hub arbitrage opportunities.
@@ -376,22 +374,16 @@ class MarketScanner:
         
         # === PHASE 2: Check system security ===
         
-        update("Checking system security...", 25)
-        all_system_ids = list(set(
-            o.get("system_id") for o in buy_orders + sell_orders if o.get("system_id")
-        ))
-        await self.client.build_valid_systems_cache(progress_callback, all_system_ids)
-        
-        # Filter to high-sec, but never drop a user-chosen structure's home
-        # system — most player structures live outside high-sec.
-        valid_systems = set(self.client.valid_systems)
-        for cfg in (buy_config, sell_config):
-            if cfg.get("type") == "structure":
-                sys_id = cfg.get("system_id")
-                if sys_id:
-                    valid_systems.add(sys_id)
-        buy_orders_filtered = [o for o in buy_orders if o.get("system_id") in valid_systems]
-        sell_orders_filtered = [o for o in sell_orders if o.get("system_id") in valid_systems]
+        # Scope each side to its hub + high-sec within the jump radius
+        # (HS-only routes, across regions). A structure hub's own system is
+        # always in scope.
+        update("Finding nearby high-sec stations...", 25)
+        buy_orders, buy_orders_filtered = await scope_orders(
+            self.client, buy_station_key, buy_orders, include_nearby, update, 25
+        )
+        sell_orders, sell_orders_filtered = await scope_orders(
+            self.client, sell_station_key, sell_orders, include_nearby, update, 30
+        )
         
         # === PHASE 3: Process orders ===
         

@@ -46,10 +46,10 @@ FILTERS_FILE = get_data_dir() / "stockmarket_filters.json"
 # Defaults
 DEFAULT_MIN_MARGIN_PCT = 8.0       # Minimum margin % after fees
 DEFAULT_MIN_DAILY_VOLUME = 5       # Minimum avg daily volume
-DEFAULT_MIN_BAND_WIDTH_PCT = 10.0  # Minimum spread between floor/ceiling
+DEFAULT_MIN_BAND_WIDTH_PCT = 10.0  # DEFUNCT (2026-12-05): kept, not enforced; intent unknown
 DEFAULT_MAX_PRICE = 0              # 0 = no limit
 DEFAULT_MIN_PRICE = 0              # 0 = no limit
-DEFAULT_STABILITY_THRESHOLD = 20.0 # Max % deviation for "stable" trend
+DEFAULT_STABILITY_THRESHOLD = 15.0 # Max % deviation for "stable" trend (live value: stockmarket_targets)
 DEFAULT_MATERIAL_ANALYSIS_ENABLED = True  # Enable material cost analysis
 
 
@@ -59,7 +59,7 @@ class StockMarketFilters:
     
     # Profitability filters
     min_margin_pct: float = DEFAULT_MIN_MARGIN_PCT
-    min_band_width_pct: float = DEFAULT_MIN_BAND_WIDTH_PCT
+    min_band_width_pct: float = DEFAULT_MIN_BAND_WIDTH_PCT  # DEFUNCT, not enforced
     
     # Volume filters
     min_daily_volume: int = DEFAULT_MIN_DAILY_VOLUME
@@ -113,10 +113,11 @@ class StockMarketFilters:
     def calculate_profit_per_unit(self, buy_price: float, sell_price: float) -> float:
         """Calculate expected profit per unit after all fees.
         
-        For station trading (buy order -> sell order):
-        - Pay broker fee on buy order
-        - Pay broker fee on sell order
-        - Pay sales tax on sale
+        Buy side is an instant buy from a sell order (the [B] signal is
+        "current ask below target"), which pays no broker fee. Sell side is
+        a sell order: broker fee + sales tax. (Fixed 2026-12-05: a buy-side
+        broker fee was charged here. If buy-order signals are added (D4),
+        those need the buy broker fee back.)
         
         Args:
             buy_price: Price to buy at (floor/buy target)
@@ -132,11 +133,10 @@ class StockMarketFilters:
         tax_rate = self.sales_tax_pct / 100.0
         
         # Fees
-        buy_broker = buy_price * broker_rate
         sell_broker = sell_price * broker_rate
         sales_tax = sell_price * tax_rate
         
-        total_fees = buy_broker + sell_broker + sales_tax
+        total_fees = sell_broker + sales_tax
         gross_profit = sell_price - buy_price
         
         return gross_profit - total_fees
@@ -165,13 +165,10 @@ class StockMarketFilters:
     def get_total_fee_pct(self) -> float:
         """Get total round-trip fee percentage.
         
-        For station trading:
-        - Buy: broker fee on buy order
-        - Sell: broker fee on sell order + sales tax
-        
-        Total = 2 * broker_fee + sales_tax
+        Instant buy (no broker fee), then a sell order: broker + sales tax.
+        (Was 2 * broker + tax before 2026-12-05 - see calculate_profit_per_unit.)
         """
-        return (2 * self.broker_fee_pct) + self.sales_tax_pct
+        return self.broker_fee_pct + self.sales_tax_pct
     
     def get_min_spread_pct(self) -> float:
         """Get minimum required spread to achieve target margin.
@@ -429,75 +426,77 @@ class StockMarketFilterEngine:
         current_price: Optional[float] = None,
     ) -> tuple[bool, str]:
         """Check if an item passes all filters.
-        
+
         Args:
-            floor: Profile floor price (buy target)
-            ceiling: Profile ceiling price (sell target)
+            floor: Buy target (profile floor + floor offset)
+            ceiling: Sell target (profile peak + peak offset)
             avg_daily_volume: Average daily volume
-            current_price: Current market price (optional)
-            
+            current_price: Unused since 2026-12-05 (kept for callers). Panel
+                membership is judged on targets so it doesn't flicker with
+                every live price update.
+
         Returns:
             (passes, reason) - True if passes, reason string if fails
         """
-        # Price filters
-        if self.filters.min_price > 0:
-            check_price = current_price if current_price else floor
-            if check_price < self.filters.min_price:
-                return False, f"Price {check_price:,.0f} < min {self.filters.min_price:,.0f}"
-        
-        if self.filters.max_price > 0:
-            check_price = current_price if current_price else ceiling
-            if check_price > self.filters.max_price:
-                return False, f"Price {check_price:,.0f} > max {self.filters.max_price:,.0f}"
-        
-        # Volume filter
+        # Price range = capital per unit, judged on the buy target.
+        if self.filters.min_price > 0 and floor < self.filters.min_price:
+            return False, "min_price"
+        if self.filters.max_price > 0 and floor > self.filters.max_price:
+            return False, "max_price"
+
         if avg_daily_volume < self.filters.min_daily_volume:
-            return False, f"Volume {avg_daily_volume:.1f}/day < min {self.filters.min_daily_volume}"
-        
-        # Band width filter (spread between floor and ceiling)
+            return False, "volume"
+
         if floor > 0 and ceiling > 0:
-            band_width_pct = ((ceiling - floor) / floor) * 100
-            
-            if band_width_pct < self.filters.min_band_width_pct:
-                return False, f"Band {band_width_pct:.1f}% < min {self.filters.min_band_width_pct:.1f}%"
-            
-            # Margin filter (can we actually profit after fees?)
-            min_required_spread = self.filters.get_min_spread_pct()
-            if band_width_pct < min_required_spread:
-                return False, f"Band {band_width_pct:.1f}% < required {min_required_spread:.1f}% (fees + margin)"
-        
+            # DEFUNCT (2026-12-05): min band width is kept in settings but not
+            # enforced - intent unknown, and min margin (fees counted) always
+            # cuts at least as much.
+
+            # Min margin: buy at the buy target, sell at the sell target,
+            # after fees, as % of the buy price.
+            profit = self.filters.calculate_profit_per_unit(floor, ceiling)
+            margin_pct = profit / floor * 100
+            if margin_pct < self.filters.min_margin_pct:
+                return False, "margin"
+        else:
+            return False, "no_targets"
+
         return True, ""
-    
+
     def filter_profiles(
         self,
         profiles: List[Any],
         live_prices: Dict[int, float] = None,
+        label: str = "",
     ) -> List[Any]:
         """Filter a list of profiles, returning only those that pass.
-        
-        Args:
-            profiles: List of ComputedProfile objects
-            live_prices: Optional dict of type_id -> current price
-            
-        Returns:
-            Filtered list of profiles
+
+        Uses the offset-adjusted buy/sell targets. Logs one summary line
+        with how many items each filter removed.
         """
-        if live_prices is None:
-            live_prices = {}
-        
         passed = []
+        dropped: Dict[str, int] = {}
         for profile in profiles:
-            floor = getattr(profile, 'weighted_floor', None) or getattr(profile, 'weighted_p_low', 0)
-            ceiling = getattr(profile, 'weighted_ceiling', None) or getattr(profile, 'weighted_p_high', 0)
+            floor = getattr(profile, 'buy_target', None) or getattr(profile, 'weighted_p_low', 0)
+            ceiling = getattr(profile, 'sell_target', None) or getattr(profile, 'weighted_p_high', 0)
             volume = getattr(profile, 'avg_daily_volume', 0)
-            current = live_prices.get(profile.type_id, 0)
-            
-            passes, reason = self.passes_filter(floor, ceiling, volume, current)
+
+            passes, reason = self.passes_filter(floor, ceiling, volume)
             if passes:
                 passed.append(profile)
-        
+            else:
+                dropped[reason] = dropped.get(reason, 0) + 1
+
+        detail = ", ".join(f"{k}={v}" for k, v in sorted(dropped.items())) or "none"
+        print(
+            f"[Filters]{f' {label}' if label else ''}: {len(passed)}/{len(profiles)} pass "
+            f"(min margin {self.filters.min_margin_pct:.1f}%, fees "
+            f"{self.filters.get_total_fee_pct():.2f}%, price "
+            f"{self.filters.min_price:,.0f}-{self.filters.max_price or 0:,.0f}); "
+            f"dropped: {detail}"
+        )
         return passed
-    
+
     def get_filter_summary(self) -> str:
         """Get human-readable filter summary."""
         total_fees = self.filters.get_total_fee_pct()

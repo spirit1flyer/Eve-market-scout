@@ -27,6 +27,8 @@ DEFAULT_SELL_PERCENTILE = 90
 DEFAULT_FLOOR_OFFSET_PCT = 5.0
 DEFAULT_PEAK_OFFSET_PCT = -5.0
 DEFAULT_MIN_DAILY_VOLUME = 100  # Below this, skip material/LI compute entirely
+DEFAULT_STABILITY_THRESHOLD_PCT = 15.0  # Yearly floors within this % = stable (Low)
+DEFAULT_MIN_MARGIN_PCT = 8.0  # After fees, buy target -> sell target
 
 
 @dataclass
@@ -48,6 +50,14 @@ class StockMarketSettings:
     # excluded from material filter and leading indicators passes (saves time;
     # data is preserved, just not analyzed). Requires next scan to take effect.
     min_daily_volume: int = DEFAULT_MIN_DAILY_VOLUME
+
+    # Panel filters (no rebuild). Applied on every panel refresh; the
+    # stability threshold also drives the Low/Medium/High classifier.
+    # min_price/max_price 0 = no limit, judged on the buy target.
+    stability_threshold_pct: float = DEFAULT_STABILITY_THRESHOLD_PCT
+    min_margin_pct: float = DEFAULT_MIN_MARGIN_PCT
+    min_price: float = 0.0
+    max_price: float = 0.0
 
     # Last active hub tab (restored on launch)
     active_hub_key: Optional[str] = None
@@ -112,6 +122,12 @@ class StockMarketSettings:
             floor_offset_pct=data.get("floor_offset_pct", DEFAULT_FLOOR_OFFSET_PCT),
             peak_offset_pct=data.get("peak_offset_pct", DEFAULT_PEAK_OFFSET_PCT),
             min_daily_volume=data.get("min_daily_volume", DEFAULT_MIN_DAILY_VOLUME),
+            stability_threshold_pct=data.get(
+                "stability_threshold_pct", DEFAULT_STABILITY_THRESHOLD_PCT
+            ),
+            min_margin_pct=data.get("min_margin_pct", DEFAULT_MIN_MARGIN_PCT),
+            min_price=data.get("min_price", 0.0),
+            max_price=data.get("max_price", 0.0),
             active_hub_key=data.get("active_hub_key"),
             stock_market_enabled=data.get("stock_market_enabled", True),
             holdings_last_freshened=dict(holdings_last_freshened),
@@ -122,16 +138,19 @@ class StockMarketSettings:
 
 def load_settings() -> StockMarketSettings:
     """Load settings from disk, or return defaults."""
-    if not SETTINGS_FILE.exists():
-        return StockMarketSettings()
-    
     try:
         with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
-        return StockMarketSettings.from_dict(data)
+        settings = StockMarketSettings.from_dict(data)
+    except FileNotFoundError:
+        settings = StockMarketSettings()
     except (json.JSONDecodeError, IOError) as e:
         print(f"[Settings] Error loading settings: {e}")
-        return StockMarketSettings()
+        settings = StockMarketSettings()
+    # Offsets + stability threshold are read process-wide (stockmarket_targets).
+    from analytics.stockmarket_targets import apply_from_settings
+    apply_from_settings(settings)
+    return settings
 
 
 def save_settings(settings: StockMarketSettings) -> bool:
@@ -296,9 +315,14 @@ class StockMarketSettingsDialog(tk.Toplevel):
 
         ttk.Label(
             offset_frame,
-            text="Adjust buy/sell targets relative to calculated percentiles.",
+            text="Adjust buy/sell targets relative to calculated percentiles. "
+                 "Floor + % fires buy signals earlier (more fills, less margin; "
+                 "the price may keep falling). Peak - % fires sell signals "
+                 "earlier (the price may keep climbing).",
             font=("Segoe UI", 8),
-            foreground="gray"
+            foreground="gray",
+            wraplength=440,
+            justify=tk.LEFT,
         ).pack(anchor=tk.W)
 
         offset_grid = ttk.Frame(offset_frame)
@@ -342,16 +366,39 @@ class StockMarketSettingsDialog(tk.Toplevel):
         ttk.Label(volume_grid, text=f"(units/day, default {DEFAULT_MIN_DAILY_VOLUME})",
                   foreground="gray").grid(row=0, column=2, sticky=tk.W)
 
-        # Filters note
-        filter_note = ttk.LabelFrame(inner, text="Filtering", padding=10)
+        # Panel filters (no rebuild)
+        filter_note = ttk.LabelFrame(inner, text="Panel Filters", padding=10)
         filter_note.pack(fill=tk.X, padx=10, pady=5)
 
         ttk.Label(
             filter_note,
-            text="Profitability and trend filters are in the Stock Market 'Filters' dialog.",
+            text="Applied when the panels refresh. Margin is buy target -> "
+                 "sell target after fees (instant buy, sell order). Price "
+                 "limits use the buy target; 0 = no limit.",
             font=("Segoe UI", 8),
-            foreground="gray"
+            foreground="gray",
+            wraplength=440,
+            justify=tk.LEFT,
         ).pack(anchor=tk.W)
+
+        filter_grid = ttk.Frame(filter_note)
+        filter_grid.pack(fill=tk.X, pady=5)
+        self.stability_var = tk.StringVar(value=str(self.settings.stability_threshold_pct))
+        self.margin_var = tk.StringVar(value=str(self.settings.min_margin_pct))
+        self.min_price_var = tk.StringVar(value=f"{self.settings.min_price:,.0f}")
+        self.max_price_var = tk.StringVar(value=f"{self.settings.max_price:,.0f}")
+        filter_rows = [
+            ("Stability Threshold %:", self.stability_var,
+             f"(yearly floors within this % = Low risk, default {DEFAULT_STABILITY_THRESHOLD_PCT:g})"),
+            ("Min Margin %:", self.margin_var,
+             f"(after fees, default {DEFAULT_MIN_MARGIN_PCT:g})"),
+            ("Min Price (ISK):", self.min_price_var, "(buy target, 0 = no limit)"),
+            ("Max Price (ISK):", self.max_price_var, "(buy target, 0 = no limit)"),
+        ]
+        for row, (label, var, hint) in enumerate(filter_rows):
+            ttk.Label(filter_grid, text=label).grid(row=row, column=0, sticky=tk.W, pady=3)
+            ttk.Entry(filter_grid, textvariable=var, width=14).grid(row=row, column=1, padx=10, pady=3)
+            ttk.Label(filter_grid, text=hint, foreground="gray").grid(row=row, column=2, sticky=tk.W)
 
         # Legend
         legend_frame = ttk.Frame(filter_note)
@@ -411,6 +458,10 @@ class StockMarketSettingsDialog(tk.Toplevel):
         self.floor_var.set(str(DEFAULT_FLOOR_OFFSET_PCT))
         self.peak_var.set(str(DEFAULT_PEAK_OFFSET_PCT))
         self.min_volume_var.set(str(DEFAULT_MIN_DAILY_VOLUME))
+        self.stability_var.set(str(DEFAULT_STABILITY_THRESHOLD_PCT))
+        self.margin_var.set(str(DEFAULT_MIN_MARGIN_PCT))
+        self.min_price_var.set("0")
+        self.max_price_var.set("0")
         self.rotation_var.set(True)
 
     def _on_save(self):
@@ -421,12 +472,25 @@ class StockMarketSettingsDialog(tk.Toplevel):
             floor_offset = float(self.floor_var.get())
             peak_offset = float(self.peak_var.get())
             min_volume = int(self.min_volume_var.get())
+            stability = float(self.stability_var.get())
+            min_margin = float(self.margin_var.get())
+            min_price = float(self.min_price_var.get().replace(",", "") or 0)
+            max_price = float(self.max_price_var.get().replace(",", "") or 0)
         except ValueError:
             messagebox.showerror("Invalid Input", "Please enter valid numbers for all fields.")
             return
 
         if min_volume < 0:
             messagebox.showerror("Invalid", "Min Daily Volume must be 0 or greater.")
+            return
+        if not 0 < stability <= 100:
+            messagebox.showerror("Invalid", "Stability threshold must be above 0 and at most 100.")
+            return
+        if min_price < 0 or max_price < 0:
+            messagebox.showerror("Invalid", "Prices must be 0 or greater.")
+            return
+        if max_price and min_price > max_price:
+            messagebox.showerror("Invalid", "Min price is above max price.")
             return
         
         # Validate ranges
@@ -471,6 +535,10 @@ class StockMarketSettingsDialog(tk.Toplevel):
             floor_offset_pct=floor_offset,
             peak_offset_pct=peak_offset,
             min_daily_volume=min_volume,
+            stability_threshold_pct=stability,
+            min_margin_pct=min_margin,
+            min_price=min_price,
+            max_price=max_price,
             active_hub_key=self.settings.active_hub_key,
             stock_market_enabled=self.settings.stock_market_enabled,
             holdings_last_freshened=dict(

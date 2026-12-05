@@ -75,6 +75,18 @@ class ComputedProfile:
     low_pct: int = DEFAULT_BUY_PERCENTILE
     high_pct: int = DEFAULT_SELL_PERCENTILE
 
+    @property
+    def buy_target(self) -> float:
+        """Buy target shown and signalled on: floor + user floor offset."""
+        from analytics.stockmarket_targets import buy_target
+        return buy_target(self.weighted_p_low)
+
+    @property
+    def sell_target(self) -> float:
+        """Sell target shown and signalled on: peak + user peak offset."""
+        from analytics.stockmarket_targets import sell_target
+        return sell_target(self.weighted_p_high)
+
 
 # Import mixin after dataclasses are defined (it imports from this module)
 from analytics.profile_extraction import ProfileExtractionMixin

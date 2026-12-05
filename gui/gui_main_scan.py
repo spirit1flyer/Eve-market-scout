@@ -138,7 +138,11 @@ class MainScanMixin:
 
         # Get filter values from FilterManager
         filter_values = self.filter_manager.get_filter_values()
-        
+        # Hub Only off = also fetch neighbouring regions so high-sec stations
+        # within the jump radius are scanned (read here, on the Tk thread).
+        hub_only = self.filter_manager.hub_only_var
+        self._scan_include_nearby = not (hub_only and hub_only.get())
+
         # Check if Jita refresh was requested
         refresh_jita = self.force_jita_refresh
         self.force_jita_refresh = False
@@ -203,6 +207,7 @@ class MainScanMixin:
                         sell_station=self.sell_station,
                         buyer_skills=buyer_skills,
                         seller_skills=seller_skills,
+                        include_nearby=getattr(self, "_scan_include_nearby", True),
                     )
                 )
             else:
@@ -217,7 +222,8 @@ class MainScanMixin:
                         min_daily_volume=min_volume,
                         refresh_jita=refresh_jita,
                         skills=seller_skills,
-                        hub=self.sell_station
+                        hub=self.sell_station,
+                        include_nearby=getattr(self, "_scan_include_nearby", True),
                     )
                 )
             
@@ -323,12 +329,11 @@ class MainScanMixin:
         
         # Determine which orders to use for watchlists based on hub_only filter
         # Hub Only ON: only hub station orders
-        # Hub Only OFF: all high-sec orders (local_orders_filtered)
+        # Hub Only OFF: high-sec within the jump radius (local_orders_filtered)
+        hub_station_id = get_hub_config(self.sell_station)["station_id"]
+        hub_station_orders = [o for o in local_orders if o.get("location_id") == hub_station_id]
         if self.filter_manager.hub_only_var and self.filter_manager.hub_only_var.get():
-            # Filter to hub station only
-            hub_config = get_hub_config(self.sell_station)
-            hub_station_id = hub_config["station_id"]
-            watchlist_orders = [o for o in local_orders if o.get("location_id") == hub_station_id]
+            watchlist_orders = hub_station_orders
         else:
             # Use high-sec filtered orders
             watchlist_orders = local_orders_filtered if local_orders_filtered else local_orders
@@ -350,8 +355,10 @@ class MainScanMixin:
         _ts = _pt.perf_counter()
         if self.stock_market_tab:
             sell_config = get_hub_config(self.sell_station)
+            # Stock Market prices are hub-station only (D0, 2026-12-05),
+            # whatever the Hub Only toggle says.
             self.stock_market_tab.update_from_local_orders(
-                watchlist_orders,
+                hub_station_orders,
                 sell_config["region_id"],
                 hub_key=self.sell_station,
             )
@@ -410,8 +417,11 @@ class MainScanMixin:
         if scan_result.sell_station_orders and self.stock_market_tab:
             sell_config = get_hub_config(self.sell_station)
             _ts = _pt.perf_counter()
+            # Hub-station only (D0); sell_station_orders now spans the radius.
+            sell_station_id = sell_config["station_id"]
             self.stock_market_tab.update_from_local_orders(
-                scan_result.sell_station_orders,
+                [o for o in scan_result.sell_station_orders
+                 if o.get("location_id") == sell_station_id],
                 sell_config["region_id"],
                 hub_key=self.sell_station,
             )

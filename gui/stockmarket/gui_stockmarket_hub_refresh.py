@@ -11,6 +11,7 @@ from typing import Optional, Callable
 
 from core.item_filters import filter_expired_profiles
 from core.tk_queue import submit
+from analytics.stockmarket_targets import stability_threshold_pct as _stab_pct
 
 
 def _fmt_ago(dt_utc, now_utc=None) -> str:
@@ -103,8 +104,9 @@ class HubPanelRefreshMixin:
             return False
         prices: dict = {}
         _ts = _pt.perf_counter()
+        station_id = self.station_id  # hub-station prices only (D0, 2026-12-05)
         for order in orders:
-            if order.get("is_buy_order"):
+            if order.get("is_buy_order") or order.get("location_id") != station_id:
                 continue
             type_id = order["type_id"]
             price = order["price"]
@@ -193,6 +195,13 @@ class HubPanelRefreshMixin:
                         f"{len(region_profiles)}/{before} pass "
                         f"(>= {min_volume}/day)"
                     )
+
+                # Panel filters (min margin, price range) on the
+                # offset-adjusted targets. Holdings are not filtered.
+                from analytics.stockmarket_filters import StockMarketFilterEngine
+                region_profiles = StockMarketFilterEngine(
+                    self.filters
+                ).filter_profiles(region_profiles, label=self.hub_key)
 
                 all_stats = self.profiles.get_all_yearly_stats_for_region(
                     self.region_id, context_label=self.hub_key
@@ -314,7 +323,7 @@ class HubPanelRefreshMixin:
                     max_deviation = max(
                         abs(f - avg_floor) / avg_floor * 100 for f in floors
                     )
-                    if max_deviation <= 15:
+                    if max_deviation <= _stab_pct():
                         if profile:
                             from analytics.stockmarket_filters import get_cached_material_risk
                             cached = get_cached_material_risk(
@@ -382,7 +391,7 @@ class HubPanelRefreshMixin:
                 max_deviation = max(
                     abs(f - avg_floor) / avg_floor * 100 for f in floors
                 )
-                if max_deviation <= 15:
+                if max_deviation <= _stab_pct():
                     return "trend_stable"
 
         return "trend_none"
@@ -450,7 +459,7 @@ class HubPanelRefreshMixin:
                 max_dev = max(
                     abs(f - avg_floor) / avg_floor * 100 for f in floors
                 )
-                if max_dev <= 15:
+                if max_dev <= _stab_pct():
                     return "low"
 
         return "none"

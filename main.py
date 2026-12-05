@@ -388,6 +388,7 @@ async def run_scan(
     sell_station: str = None,
     buyer_skills: TradingSkills = None,
     seller_skills: TradingSkills = None,
+    include_nearby: bool = True,
 ):
     """
     Execute a market scan and return deals + timing info.
@@ -457,6 +458,7 @@ async def run_scan(
                 min_daily_volume=min_daily_volume,
                 buyer_skills=buyer_skills or skills,
                 seller_skills=seller_skills or skills,
+                include_nearby=include_nearby,
             )
             
             # Return CrossHubScanResult directly - gui_main will handle it
@@ -471,7 +473,8 @@ async def run_scan(
                 max_cost=max_cost,
                 min_margin_percent=min_margin_percent,
                 min_daily_volume=min_daily_volume,
-                refresh_jita=refresh_jita
+                refresh_jita=refresh_jita,
+                include_nearby=include_nearby,
             )
         
         # Get seconds until ESI cache expires

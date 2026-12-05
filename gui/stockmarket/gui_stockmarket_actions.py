@@ -504,6 +504,8 @@ class StockMarketActionsMixin:
     def _on_settings_saved(self, new_settings: StockMarketSettings, needs_rebuild: bool):
         """Called when settings are saved."""
         self.settings = new_settings
+        from analytics.stockmarket_targets import apply_from_settings
+        apply_from_settings(new_settings)
         
         # Update profile manager
         self.profiles.set_percentiles(new_settings.buy_percentile, new_settings.sell_percentile)

@@ -7,7 +7,7 @@ The values below are kept for reference/documentation only.
 # =============================================================================
 # APP VERSION - Update this single line to change version everywhere
 # =============================================================================
-APP_VERSION = "3.72 live"
+APP_VERSION = "4.0 live"
 
 # Region IDs
 JITA_REGION_ID = 10000002  # The Forge
@@ -140,7 +140,7 @@ MAX_SPREAD_PERCENT_SINGLE = 1.0   # Max 1% spread for single high-value items
 MAX_SPREAD_PERCENT_VOLUME = 5.0   # Allow up to 5% spread for volume deals
 
 # Jump and security settings
-MAX_JUMPS_FROM_AMARR = 10  # Only consider systems within this many jumps
+NEARBY_MAX_JUMPS = 6  # Hub Only off: high-sec within this many HS-only jumps (core/stargate_map.py)
 MIN_SECURITY_STATUS = 0.45  # High-sec only (0.5+ rounds to high, 0.45 is safe threshold)
 
 # API settings

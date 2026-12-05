@@ -11,6 +11,7 @@ from typing import Optional, Callable, List, Dict, TYPE_CHECKING
 
 from core.config import get_hub_config
 from analytics.historical_profiles import ProfileManager, YearlyStats
+from analytics.stockmarket_targets import stability_threshold_pct as _stab_pct
 
 if TYPE_CHECKING:
     from core.api import ESIClient
@@ -350,7 +351,7 @@ class RiskCategoryPanel:
                 avg_floor = sum(floors) / len(floors)
                 if avg_floor > 0:
                     max_deviation = max(abs(f - avg_floor) / avg_floor * 100 for f in floors)
-                    if max_deviation <= 15:
+                    if max_deviation <= _stab_pct():
                         is_stable = True
             
             if not is_stable:
@@ -431,7 +432,7 @@ class RiskCategoryPanel:
             avg_floor = sum(floors) / len(floors)
             if avg_floor > 0:
                 max_deviation = max(abs(f - avg_floor) / avg_floor * 100 for f in floors)
-                if max_deviation <= 15:
+                if max_deviation <= _stab_pct():
                     return "trend_stable"
         
         return "trend_none"
@@ -559,7 +560,7 @@ class RiskCategoryPanel:
             profit_str = "--"
             if current_price > 0 and self.filters:
                 signal_result = self.filters.calculate_signal_profit(
-                    current_price, profile.weighted_p_low, profile.weighted_p_high
+                    current_price, profile.buy_target, profile.sell_target
                 )
                 if signal_result:
                     signal_type, profit = signal_result
@@ -568,9 +569,9 @@ class RiskCategoryPanel:
                     profit_str = f"{sign}{format_isk(abs(profit))}"
             elif current_price > 0:
                 # Fallback if no filters
-                if current_price < profile.weighted_p_low:
+                if current_price < profile.buy_target:
                     sig = "[B]"
-                elif current_price > profile.weighted_p_high:
+                elif current_price > profile.sell_target:
                     sig = "[S]"
 
             # Format trend
@@ -597,8 +598,8 @@ class RiskCategoryPanel:
                 "--",  # selling
                 "--",  # avg_cost
                 format_isk(current_price) if current_price > 0 else "--",
-                format_isk(profile.weighted_p_low),
-                format_isk(profile.weighted_p_high),
+                format_isk(profile.buy_target),
+                format_isk(profile.sell_target),
                 format_isk(profile.hist_min) if profile.hist_min > 0 else "--",
                 format_isk(profile.hist_max) if profile.hist_max > 0 else "--",
                 format_isk(profile.avg_daily_volume) if profile.avg_daily_volume > 0 else "--",
@@ -664,7 +665,7 @@ class RiskCategoryPanel:
         for item in items:
             profile = item["profile"]
             self._row_raw[str(profile.type_id)] = (
-                profile.weighted_p_low, profile.weighted_p_high
+                profile.buy_target, profile.sell_target
             )
             type_name = item["type_name"]
             current_price = item["current_price"]
@@ -676,7 +677,7 @@ class RiskCategoryPanel:
             profit_str = "--"
             if current_price > 0 and self.filters:
                 signal_result = self.filters.calculate_signal_profit(
-                    current_price, profile.weighted_p_low, profile.weighted_p_high
+                    current_price, profile.buy_target, profile.sell_target
                 )
                 if signal_result:
                     signal_type, profit = signal_result
@@ -684,9 +685,9 @@ class RiskCategoryPanel:
                     sign = "+" if profit > 0 else "-"
                     profit_str = f"{sign}{format_isk(abs(profit))}"
             elif current_price > 0:
-                if current_price < profile.weighted_p_low:
+                if current_price < profile.buy_target:
                     sig = "[B]"
-                elif current_price > profile.weighted_p_high:
+                elif current_price > profile.sell_target:
                     sig = "[S]"
 
             # Leading indicator letter (worst flag wins, blank if no data)
@@ -707,8 +708,8 @@ class RiskCategoryPanel:
                 "--",  # selling
                 "--",  # avg_cost
                 format_isk(current_price) if current_price > 0 else "--",
-                format_isk(profile.weighted_p_low),
-                format_isk(profile.weighted_p_high),
+                format_isk(profile.buy_target),
+                format_isk(profile.sell_target),
                 format_isk(profile.hist_min) if profile.hist_min > 0 else "--",
                 format_isk(profile.hist_max) if profile.hist_max > 0 else "--",
                 format_isk(profile.avg_daily_volume) if profile.avg_daily_volume > 0 else "--",

@@ -442,8 +442,9 @@ class StockMarketTab(StockMarketActionsMixin, StockMarketOverlayMixin, StockMark
         _ts = _pt.perf_counter()
         prices: Dict[int, float] = {}
 
+        station_id = get_hub_config(hub_key)["station_id"] if hub_key is not None else None  # D0: hub-station prices only
         for order in orders:
-            if order.get("is_buy_order"):
+            if order.get("is_buy_order") or (station_id is not None and order.get("location_id") != station_id):
                 continue
 
             type_id = order["type_id"]

@@ -293,8 +293,8 @@ class PriceGraphDialog:
             if self.profiles:
                 profile = self.profiles.get_computed_profile(self.type_id, self.region_id)
                 if profile:
-                    self.floor = getattr(profile, 'weighted_floor', None) or getattr(profile, 'weighted_p_low', None)
-                    self.ceiling = getattr(profile, 'weighted_ceiling', None) or getattr(profile, 'weighted_p_high', None)
+                    self.floor = getattr(profile, 'buy_target', None) or getattr(profile, 'weighted_p_low', None)
+                    self.ceiling = getattr(profile, 'sell_target', None) or getattr(profile, 'weighted_p_high', None)
             
             # Update UI on main thread
             if self.popup and self.popup.winfo_exists():

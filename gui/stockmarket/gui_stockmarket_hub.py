@@ -21,6 +21,7 @@ from gui.stockmarket.gui_stockmarket_ticker import ScrollingTicker
 from gui.stockmarket.gui_stockmarket_risk import RiskCategoryPanel, format_isk
 from gui.stockmarket.gui_stockmarket_hub_filters import HubFilterPhaseMixin
 from gui.stockmarket.gui_stockmarket_hub_refresh import HubPanelRefreshMixin
+from analytics.stockmarket_targets import stability_threshold_pct as _stab_pct
 
 if TYPE_CHECKING:
     from core.api import ESIClient
@@ -69,6 +70,7 @@ class StockMarketHubPanel(HubPanelRefreshMixin, HubFilterPhaseMixin):
         from analytics.stockmarket_filters import load_filters
         self.filters = load_filters()
         self.filters.load_from_cached_skills(hub_key)
+        self._sync_filters_from_settings()
         
         self.region_id = self.hub_config["region_id"]
         self.station_id = self.hub_config["station_id"]
@@ -266,10 +268,10 @@ class StockMarketHubPanel(HubPanelRefreshMixin, HubFilterPhaseMixin):
                     continue
                 
                 current = live_prices_copy.get(profile.type_id, 0)
-                if current <= 0 or profile.weighted_p_low <= 0:
+                if current <= 0 or profile.buy_target <= 0:
                     continue
                 
-                pct_change = ((current - profile.weighted_p_low) / profile.weighted_p_low) * 100
+                pct_change = ((current - profile.buy_target) / profile.buy_target) * 100
                 type_name = sde.get_type_name(profile.type_id) or f"Type {profile.type_id}"
                 items_with_change.append((type_name, pct_change))
             
@@ -313,7 +315,7 @@ class StockMarketHubPanel(HubPanelRefreshMixin, HubFilterPhaseMixin):
             avg_floor = sum(floors) / len(floors)
             if avg_floor > 0:
                 max_deviation = max(abs(f - avg_floor) / avg_floor * 100 for f in floors)
-                if max_deviation <= 15:
+                if max_deviation <= _stab_pct():
                     return "low"
         
         return "none"
@@ -325,7 +327,18 @@ class StockMarketHubPanel(HubPanelRefreshMixin, HubFilterPhaseMixin):
     def update_settings(self, settings: "StockMarketSettings"):
         """Update settings reference."""
         self.settings = settings
+        self._sync_filters_from_settings()
         self.refresh_display_async()
+
+    def _sync_filters_from_settings(self):
+        """Settings (stockmarket_settings.json) own the user-set panel filters;
+        self.filters carries them plus this hub's fee rates."""
+        s = self.settings
+        self.filters.min_margin_pct = s.min_margin_pct
+        self.filters.min_price = s.min_price
+        self.filters.max_price = s.max_price
+        self.filters.stability_threshold_pct = s.stability_threshold_pct
+        self.filters.min_daily_volume = s.min_daily_volume
     
     def update_live_prices(self, prices: Dict[int, float]):
         """Update live prices in all sub-tabs.
