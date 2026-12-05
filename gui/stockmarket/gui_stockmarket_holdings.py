@@ -15,7 +15,7 @@ from sde.sde_manager import get_sde_manager
 from scanning.scanner_common import parse_history_stats
 
 # Import from split modules
-from gui.stockmarket.gui_stockmarket_holdings_data import HoldingEntry, HoldingsManager
+from gui.stockmarket.gui_stockmarket_holdings_data import HoldingEntry, HoldingsManager, net_unrealized
 from gui.stockmarket.gui_stockmarket_holdings_dialogs import (
     RecordPurchaseDialog, RecordSaleDialog, HoldingDetailsDialog
 )
@@ -35,8 +35,10 @@ class HoldingsPanel:
         profiles: "ProfileManager",
         get_client: Optional[Callable] = None,
         set_status: Optional[Callable[[str], None]] = None,
+        get_filters: Optional[Callable] = None,
     ):
         self.parent = parent
+        self.get_filters = get_filters  # hub fee rates, read live
         self.hub_key = hub_key
         self.profiles = profiles
         self.get_client = get_client
@@ -467,7 +469,7 @@ class HoldingsPanel:
             
             # Calculate unrealized profit
             if entry.quantity_held > 0 and current_price > 0:
-                unrealized = (current_price - entry.average_cost) * entry.quantity_held
+                unrealized = self._net_unrealized(current_price, entry.average_cost, entry.quantity_held)
                 profit_str = self._format_isk(unrealized)
                 if unrealized >= 0:
                     profit_str = "+" + profit_str
@@ -571,7 +573,7 @@ class HoldingsPanel:
             # Calculate unrealized profit
             profit_str = "--"
             if qty > 0 and current_price > 0 and avg_cost > 0:
-                unrealized = (current_price - avg_cost) * qty
+                unrealized = self._net_unrealized(current_price, avg_cost, qty)
                 profit_str = self._format_isk(unrealized)
                 if unrealized >= 0:
                     profit_str = "+" + profit_str
@@ -583,6 +585,9 @@ class HoldingsPanel:
             
             self.tree.item(iid, values=values)
     
+    def _net_unrealized(self, current_price, avg_cost, qty) -> float:
+        return net_unrealized(current_price, avg_cost, qty, self.get_filters() if self.get_filters else None)
+
     def _parse_isk(self, value_str: str) -> float:
         """Parse ISK string back to float (e.g., '1.5M' -> 1500000)."""
         if not value_str or value_str == "--":
@@ -718,7 +723,7 @@ class HoldingsPanel:
                 return current_price
             elif self.sort_column == "profit":
                 if entry.quantity_held > 0 and current_price > 0:
-                    return (current_price - entry.average_cost) * entry.quantity_held
+                    return self._net_unrealized(current_price, entry.average_cost, entry.quantity_held)
                 return -9999999
             elif self.sort_column == "target_buy":
                 return profile.weighted_p_low if profile else 0

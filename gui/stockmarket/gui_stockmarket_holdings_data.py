@@ -322,3 +322,19 @@ class HoldingsManager:
         entry.processed_sell_ids = []
         self._save()
         return True
+
+
+def net_unrealized(current_price: float, avg_cost: float, qty: int,
+                   filters=None) -> float:
+    """Unrealized profit after the cost of selling.
+
+    Selling through a sell order pays the broker fee on the listing and
+    sales tax on the sale, so each unit nets price x (1 - broker - tax).
+    Rates come from the hub's StockMarketFilters (cached skills and
+    standings); without them the gross figure is returned.
+    """
+    fee_rate = 0.0
+    if filters is not None:
+        fee_rate = (getattr(filters, "broker_fee_pct", 0.0)
+                    + getattr(filters, "sales_tax_pct", 0.0)) / 100.0
+    return (current_price * (1.0 - fee_rate) - avg_cost) * qty

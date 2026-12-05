@@ -170,6 +170,7 @@ class StockMarketHubPanel(HubPanelRefreshMixin, HubFilterPhaseMixin):
             profiles=self.profiles,
             get_client=self.get_client,
             set_status=self.set_status,
+            get_filters=lambda: getattr(self, "filters", None),
         )
     
     def _create_pnl_tab(self, parent: ttk.Frame):
