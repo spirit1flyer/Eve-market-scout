@@ -659,8 +659,13 @@ class RiskCategoryPanel:
 
         # Build rows (insertion happens via _chunked_insert below)
         rows = []
+        # Exact targets per row for update_prices_only (display text is rounded).
+        self._row_raw = {}
         for item in items:
             profile = item["profile"]
+            self._row_raw[str(profile.type_id)] = (
+                profile.weighted_p_low, profile.weighted_p_high
+            )
             type_name = item["type_name"]
             current_price = item["current_price"]
             trend_tag = item["trend_tag"]
@@ -767,11 +772,13 @@ class RiskCategoryPanel:
             # Get profile for signal calculation (from cached data, not DB)
             # We need p_low and p_high which are stored in the treeview already
             # Parse them from columns 9 and 10 (target_buy, target_sell)
+            raw = getattr(self, "_row_raw", {}).get(iid)
             try:
-                p_low_str = values[9]  # target_buy column
-                p_high_str = values[10]  # target_sell column
-                p_low = self._parse_isk(p_low_str)
-                p_high = self._parse_isk(p_high_str)
+                if raw:
+                    p_low, p_high = raw
+                else:  # rows from the legacy refresh_display path
+                    p_low = self._parse_isk(values[9])  # target_buy column
+                    p_high = self._parse_isk(values[10])  # target_sell column
             except (ValueError, IndexError):
                 p_low = 0
                 p_high = 0

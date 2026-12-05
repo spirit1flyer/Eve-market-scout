@@ -377,6 +377,8 @@ class HoldingsPanel:
         _pt0 = _pt.perf_counter()
         _ts = _pt.perf_counter()
         self.tree.delete(*self.tree.get_children())
+        # Exact numbers per row for update_prices_only (display text is rounded).
+        self._row_raw: Dict[str, tuple] = {}
         _step_tree_clear = _pt.perf_counter() - _ts
 
         _ts = _pt.perf_counter()
@@ -506,6 +508,11 @@ class HoldingsPanel:
                 trend_str,
             )
             
+            self._row_raw[str(entry.type_id)] = (
+                profile.weighted_p_low if profile else 0,
+                profile.weighted_p_high if profile else 0,
+                entry.average_cost, entry.quantity_held,
+            )
             self.tree.insert(
                 "",
                 tk.END,
@@ -543,24 +550,8 @@ class HoldingsPanel:
             if len(values) < 15:
                 continue
             
-            # Get profile targets for signal calculation (already in treeview)
-            try:
-                p_low_str = values[9]  # target_buy column (after LI insertion)
-                p_high_str = values[10]  # target_sell column
-                p_low = self._parse_isk(p_low_str)
-                p_high = self._parse_isk(p_high_str)
-            except (ValueError, IndexError):
-                p_low = 0
-                p_high = 0
-            
-            # Get avg_cost and qty for profit calculation
-            try:
-                avg_cost = self._parse_isk(values[6]) if values[6] != "--" else 0
-                qty_str = values[3]
-                qty = int(qty_str) if qty_str != "--" else 0
-            except (ValueError, IndexError):
-                avg_cost = 0
-                qty = 0
+            # Exact targets/avg cost/qty stored at refresh_display time
+            p_low, p_high, avg_cost, qty = getattr(self, "_row_raw", {}).get(iid, (0, 0, 0, 0))
             
             # Calculate signal
             sig = ""
@@ -587,29 +578,6 @@ class HoldingsPanel:
     
     def _net_unrealized(self, current_price, avg_cost, qty) -> float:
         return net_unrealized(current_price, avg_cost, qty, self.get_filters() if self.get_filters else None)
-
-    def _parse_isk(self, value_str: str) -> float:
-        """Parse ISK string back to float (e.g., '1.5M' -> 1500000)."""
-        if not value_str or value_str == "--":
-            return 0
-        
-        value_str = str(value_str).strip()
-        multiplier = 1
-        
-        if value_str.endswith("B"):
-            multiplier = 1_000_000_000
-            value_str = value_str[:-1]
-        elif value_str.endswith("M"):
-            multiplier = 1_000_000
-            value_str = value_str[:-1]
-        elif value_str.endswith("K"):
-            multiplier = 1_000
-            value_str = value_str[:-1]
-        
-        try:
-            return float(value_str) * multiplier
-        except ValueError:
-            return 0
 
     def _get_trend_tag(self, yearly_stats: dict, type_id: int = None) -> str:
         """Determine trend tag based on year-over-year floor comparison.
