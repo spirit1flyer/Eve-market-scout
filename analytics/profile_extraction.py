@@ -106,7 +106,9 @@ class ProfileExtractionMixin(ProfileCSVMixin):
             if records:
                 years_with_data += 1
                 print(f"[Profile-DB] Year {year}: {len(records)} records")
-                stats = self._calculate_yearly_stats(year, records)
+                stats = self._calculate_yearly_stats(
+                    year, records, first_date=history[0].get('date')
+                )
                 print(f"[Profile-DB]   -> P{self.buy_percentile}={stats.p_low:.2f}, P{self.sell_percentile}={stats.p_high:.2f}")
                 self._save_yearly_stats(type_id, region_id, stats)
         
@@ -216,7 +218,9 @@ class ProfileExtractionMixin(ProfileCSVMixin):
             item_stats = []
             for year, records in yearly_data.items():
                 if records:
-                    stats = self._calculate_yearly_stats(year, records)
+                    stats = self._calculate_yearly_stats(
+                        year, records, first_date=history[0].get('date')
+                    )
                     item_stats.append((type_id, region_id, stats))
             
             if not item_stats:
@@ -312,14 +316,46 @@ class ProfileExtractionMixin(ProfileCSVMixin):
     # Statistics Calculation (shared by both paths)
     # =========================================================================
     
-    def _calculate_yearly_stats(self, year: int, records: List[dict]) -> YearlyStats:
-        """Calculate statistics for one year of price data."""
+    @staticmethod
+    def _calendar_days_in_bucket(year: int, records: List[dict],
+                                 first_date: Optional[str] = None) -> int:
+        """Calendar days this year-bucket covers, for per-day volume.
+
+        ESI/everef history omits days with no trades, so dividing by the
+        record count overstates volume for thin items (one 50-unit trade a
+        month would read as 50/day). The bucket runs from Jan 1 (or the
+        item's first recorded day, if later) to Dec 31 (or today, if
+        earlier).
+        """
+        start = date(year, 1, 1)
+        anchor = first_date or min(
+            (str(r.get("date")) for r in records if r.get("date")),
+            default=None,
+        )
+        if anchor:
+            try:
+                start = max(start, date.fromisoformat(str(anchor)[:10]))
+            except ValueError:
+                pass
+        end = min(date(year, 12, 31), date.today())
+        return max(1, (end - start).days + 1)
+
+    def _calculate_yearly_stats(self, year: int, records: List[dict],
+                                first_date: Optional[str] = None) -> YearlyStats:
+        """Calculate statistics for one year of price data.
+
+        Args:
+            first_date: The item's earliest history date overall
+                ('YYYY-MM-DD'). Used so a year the item only partly existed
+                in isn't divided by a full 365 days. When omitted, the
+                bucket's own first record is used.
+        """
         if not records:
             return self._empty_yearly_stats(year)
-        
+
         prices = [r["average"] for r in records if r.get("average", 0) > 0]
-        volumes = [r["volume"] for r in records if r.get("volume", 0) > 0]
-        
+        total_volume = sum(r.get("volume", 0) or 0 for r in records)
+
         if not prices:
             return self._empty_yearly_stats(year)
         
@@ -340,7 +376,9 @@ class ProfileExtractionMixin(ProfileCSVMixin):
             p_low=sorted_prices[low_idx],
             p_high=sorted_prices[high_idx],
             avg_price=sum(prices) / len(prices),
-            avg_volume=sum(volumes) / len(volumes) if volumes else 0,
+            avg_volume=total_volume / self._calendar_days_in_bucket(
+                year, records, first_date
+            ),
             min_price=min(prices),
             max_price=max(prices),
             data_points=len(records),
