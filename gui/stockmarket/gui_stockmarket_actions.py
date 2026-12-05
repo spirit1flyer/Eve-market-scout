@@ -20,6 +20,7 @@ from gui.stockmarket.gui_stockmarket_settings import (
     save_settings,
 )
 from gui.gui_window_utils import fit_window
+from gui.stockmarket.gui_stockmarket_rotation import move_hub_to_back
 
 if TYPE_CHECKING:
     from gui.stockmarket.gui_stockmarket_hub import StockMarketHubPanel
@@ -334,8 +335,13 @@ class StockMarketActionsMixin:
         
         return True
     
-    def _build_profiles_for_hub(self, hub_key: str, region_id: int, hub_name: str):
-        """Build profiles for a hub from market history database."""
+    def _build_profiles_for_hub(self, hub_key: str, region_id: int, hub_name: str,
+                                reason: str = "missing"):
+        """Build profiles for a hub from market history database.
+
+        The new set replaces the old one in a single swap at the end (old set
+        archived for audit, tagged with `reason`); a failed build keeps it.
+        """
         self._profiles_building = True
         self.set_status(f"Building profiles for {hub_name}...")
 
@@ -389,7 +395,9 @@ class StockMarketActionsMixin:
                 success, failed = self.profiles.extract_all_from_db(
                     region_id=region_id,
                     market_db=db,
-                    progress_callback=progress
+                    progress_callback=progress,
+                    replace_region=True,
+                    archive_reason=reason,
                 )
 
                 elapsed = _time.time() - _build_start
@@ -470,15 +478,16 @@ class StockMarketActionsMixin:
         
         result = messagebox.askyesno(
             "Reset Profiles",
-            f"Clear all cached profiles for {hub_name}?\n\n"
-            "Profiles will rebuild automatically when needed."
+            f"Rebuild all profiles for {hub_name}?\n\n"
+            "The current profiles are saved to the audit archive and "
+            "replaced when the new set is ready."
         )
         
         if not result:
             return
         
-        self.profiles.clear_region_profiles(region_id)
-        self._build_profiles_for_hub(hub_key, region_id, hub_name)
+        self._build_profiles_for_hub(hub_key, region_id, hub_name, reason="reset")
+        move_hub_to_back(self, hub_key)
 
     # =========================================================================
     # Settings
@@ -517,9 +526,10 @@ class StockMarketActionsMixin:
                 config = get_hub_config(hub_key)
                 region_id = config["region_id"]
                 
-                # Clear old profiles and rebuild from archive at new percentiles
-                self.profiles.clear_region_profiles(region_id)
-                self._build_profiles_for_hub(hub_key, region_id, config["name"])
+                # Rebuild at the new percentiles; old set archived on swap
+                self._build_profiles_for_hub(hub_key, region_id, config["name"],
+                                             reason="percentiles")
+                move_hub_to_back(self, hub_key)
             else:
                 self.set_status("Settings saved - profiles will rebuild on next access")
         else:

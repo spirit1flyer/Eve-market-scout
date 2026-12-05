@@ -136,12 +136,21 @@ class ProfileExtractionMixin(ProfileCSVMixin):
         type_ids: Optional[List[int]] = None,
         market_db: "MarketHistoryDB" = None,
         progress_callback: Optional[Callable[[str, int, int], None]] = None,
-        cancel_check: Optional[Callable[[], bool]] = None
+        cancel_check: Optional[Callable[[], bool]] = None,
+        replace_region: bool = False,
+        archive_reason: str = "rebuild"
     ) -> tuple:
         """Extract profiles for multiple items from market_history.db.
-        
+
         FAST batch extraction using SQLite queries.
-        
+
+        replace_region=True swaps the region's whole profile set in one
+        transaction at the end (old rows stay readable until then; items
+        that dropped out of history are removed). A cancelled or empty
+        build saves nothing in that mode, so the old set survives. The
+        outgoing set is archived for audit (analytics/profile_archive.py),
+        tagged with archive_reason.
+
         Args:
             region_id: Region ID to extract
             type_ids: Optional list of type_ids (None = all items in region)
@@ -186,6 +195,10 @@ class ProfileExtractionMixin(ProfileCSVMixin):
         for idx, type_id in enumerate(type_ids):
             if cancel_check and cancel_check():
                 print(f"[Profile-DB Batch] Cancelled at item {idx}/{total_items}")
+                if replace_region:
+                    print("[Profile-DB Batch] Replace mode: nothing saved, "
+                          "old profiles kept")
+                    return 0, 0
                 break
 
             if idx > 0 and idx % PRINT_EVERY == 0:
@@ -245,15 +258,80 @@ class ProfileExtractionMixin(ProfileCSVMixin):
             progress_callback("Saving to database...", total_items, total_items)
         print(f"[Profile-DB Batch] Saving {len(all_yearly_stats)} yearly-stat rows "
               f"and {len(all_profiles)} profiles to DB...")
-        if all_yearly_stats:
-            self._save_yearly_stats_batch(all_yearly_stats)
-        if all_profiles:
-            self._save_computed_profiles_batch(all_profiles)
-        
+        if replace_region:
+            if all_profiles:
+                self._replace_region_profiles(
+                    region_id, all_yearly_stats, all_profiles, archive_reason
+                )
+            else:
+                print("[Profile-DB Batch] Replace mode: no profiles built, "
+                      "old profiles kept")
+        else:
+            if all_yearly_stats:
+                self._save_yearly_stats_batch(all_yearly_stats)
+            if all_profiles:
+                self._save_computed_profiles_batch(all_profiles)
+
         elapsed = time.time() - start_time
         print(f"[Profile-DB Batch] Complete: {success_count} profiles, {fail_count} failed in {elapsed:.1f}s")
-        
+
         return success_count, fail_count
+
+    def _replace_region_profiles(self, region_id: int, yearly_stats: list,
+                                 profiles: list, reason: str = "rebuild"):
+        """Swap a region's yearly stats + profiles in one transaction.
+
+        Readers see either the whole old set or the whole new set, never an
+        empty or half-written region. The outgoing set is archived first and
+        an old-vs-new [Profile-Audit] line is logged after the swap; archive
+        failures are logged and never block the swap.
+        """
+        import sqlite3
+        from analytics import profile_archive
+        old_rows = []
+        try:
+            old_rows = profile_archive.read_region_rows(self.db_path, region_id)
+            profile_archive.archive_snapshot(region_id, reason, old_rows)
+        except Exception as e:
+            print(f"[Profile-Audit] Archiving region {region_id} failed: {e}")
+        conn = sqlite3.connect(self.db_path, timeout=30.0)
+        try:
+            with conn:  # one transaction: commits on success, rolls back on error
+                conn.execute("DELETE FROM computed_profiles WHERE region_id = ?",
+                             (region_id,))
+                conn.execute("DELETE FROM yearly_stats WHERE region_id = ?",
+                             (region_id,))
+                conn.executemany("""
+                    INSERT OR REPLACE INTO yearly_stats
+                    (type_id, region_id, year, p_low, p_high, avg_price, avg_volume,
+                     min_price, max_price, data_points, low_pct, high_pct)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, [
+                    (t, r, s.year, s.p_low, s.p_high, s.avg_price, s.avg_volume,
+                     s.min_price, s.max_price, s.data_points, s.low_pct, s.high_pct)
+                    for t, r, s in yearly_stats
+                ])
+                conn.executemany("""
+                    INSERT OR REPLACE INTO computed_profiles
+                    (type_id, region_id, weighted_p_low, weighted_p_high, band_width,
+                     band_percent, stability_score, avg_daily_volume, years_of_data,
+                     last_updated, hist_min, hist_max, low_pct, high_pct)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, [
+                    (p.type_id, p.region_id, p.weighted_p_low, p.weighted_p_high,
+                     p.band_width, p.band_percent, p.stability_score,
+                     p.avg_daily_volume, p.years_of_data, p.last_updated,
+                     p.hist_min, p.hist_max, p.low_pct, p.high_pct)
+                    for p in profiles
+                ])
+        finally:
+            conn.close()
+        print(f"[Profile-DB Batch] Region {region_id} swapped in: "
+              f"{len(profiles)} profiles, {len(yearly_stats)} yearly-stat rows")
+        try:
+            profile_archive.log_audit_summary(region_id, reason, old_rows, profiles)
+        except Exception as e:
+            print(f"[Profile-Audit] Summary for region {region_id} failed: {e}")
     
     # =========================================================================
     # Main Entry Points (try SQLite, fallback to CSV)

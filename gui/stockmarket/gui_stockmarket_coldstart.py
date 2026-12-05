@@ -145,6 +145,8 @@ class StockMarketColdStartMixin:
 
             print("[ColdStart] === Cold start complete ===")
             self.phase_state.done = True
+            from gui.stockmarket.gui_stockmarket_rotation import start_profile_rotation
+            start_profile_rotation(self)
         except _ColdStartCancelled:
             print("[ColdStart] === Cancelled (Stock Market switched off) ===")
             # Leave phase_state.done False; the off overlay is already showing.

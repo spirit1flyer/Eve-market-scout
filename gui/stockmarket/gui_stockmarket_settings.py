@@ -64,6 +64,12 @@ class StockMarketSettings:
     # make the one-hour consumer gate survive application restarts.
     holdings_last_freshened: dict[str, str] = field(default_factory=dict)
 
+    # Weekly profile rotation (gui_stockmarket_rotation.py): each hub's
+    # profiles rebuild every 7 days, one hub per day. Due dates are ISO
+    # dates keyed by hub; empty = not seeded yet.
+    profile_rotation_enabled: bool = True
+    profile_rotation_due: dict[str, str] = field(default_factory=dict)
+
     def get_archive_path(self) -> Path:
         """Get archive path, using default if not set."""
         if self.archive_path:
@@ -96,6 +102,9 @@ class StockMarketSettings:
         holdings_last_freshened = data.get("holdings_last_freshened")
         if not isinstance(holdings_last_freshened, dict):
             holdings_last_freshened = {}
+        rotation_due = data.get("profile_rotation_due")
+        if not isinstance(rotation_due, dict):
+            rotation_due = {}
         return cls(
             archive_path=data.get("archive_path"),
             buy_percentile=data.get("buy_percentile", DEFAULT_BUY_PERCENTILE),
@@ -106,6 +115,8 @@ class StockMarketSettings:
             active_hub_key=data.get("active_hub_key"),
             stock_market_enabled=data.get("stock_market_enabled", True),
             holdings_last_freshened=dict(holdings_last_freshened),
+            profile_rotation_enabled=data.get("profile_rotation_enabled", True),
+            profile_rotation_due=dict(rotation_due),
         )
 
 
@@ -271,6 +282,14 @@ class StockMarketSettingsDialog(tk.Toplevel):
         sell_spin.grid(row=1, column=1, padx=10, pady=3)
         ttk.Label(pct_grid, text="(55-95, default 90)", foreground="gray").grid(row=1, column=2, sticky=tk.W)
 
+        # Weekly rotation (background rebuild)
+        self.rotation_var = tk.BooleanVar(value=self.settings.profile_rotation_enabled)
+        ttk.Checkbutton(
+            pct_frame,
+            text="Rebuild profiles weekly in the background (one hub per day, at startup)",
+            variable=self.rotation_var,
+        ).pack(anchor=tk.W, pady=(5, 0))
+
         # Offsets section (no rebuild)
         offset_frame = ttk.LabelFrame(inner, text="Target Offsets", padding=10)
         offset_frame.pack(fill=tk.X, padx=10, pady=5)
@@ -392,6 +411,7 @@ class StockMarketSettingsDialog(tk.Toplevel):
         self.floor_var.set(str(DEFAULT_FLOOR_OFFSET_PCT))
         self.peak_var.set(str(DEFAULT_PEAK_OFFSET_PCT))
         self.min_volume_var.set(str(DEFAULT_MIN_DAILY_VOLUME))
+        self.rotation_var.set(True)
 
     def _on_save(self):
         """Validate and save settings."""
@@ -433,10 +453,12 @@ class StockMarketSettingsDialog(tk.Toplevel):
         if needs_rebuild:
             result = messagebox.askyesno(
                 "Rebuild Required",
-                "You changed the percentile settings.\n\n"
-                "Existing profiles will need to be rebuilt for this to take effect.\n"
-                "You can rebuild individual items or use 'Build Index' for all.\n\n"
-                "Save anyway?"
+                "Changing the percentiles requires a profile rebuild.\n\n"
+                "Only the hub you're viewing is rebuilt now (about 2 minutes).\n\n"
+                "Other hubs keep showing targets from the old percentiles until "
+                "they're rebuilt — by Reset Profiles or the weekly rotation.\n\n"
+                "Save and rebuild?",
+                icon=messagebox.WARNING,
             )
             if not result:
                 return
@@ -454,6 +476,8 @@ class StockMarketSettingsDialog(tk.Toplevel):
             holdings_last_freshened=dict(
                 self.settings.holdings_last_freshened
             ),
+            profile_rotation_enabled=bool(self.rotation_var.get()),
+            profile_rotation_due=dict(self.settings.profile_rotation_due),
         )
 
         # Save to disk
