@@ -83,22 +83,25 @@ class PnLEntry:
         counted as loss (the old cash-flow definition did exactly that and
         kept the panel deep red while stocked up). Sell-side fees (sell
         broker, relist, tax) count in full; buy-side broker fees count in
-        proportion to the fraction of bought units actually sold.
+        proportion to the fraction of bought units actually sold. Sales
+        with no tracked buy behind them are left out rather than counted
+        at zero cost.
         """
-        if self.total_sold_qty == 0:
+        if self.total_sold_qty == 0 or self.total_bought_qty == 0:
+            # No tracked buys = no known cost basis. Counting the sale
+            # as all-profit (cost 0) is what inflated P&L before.
             return 0.0
-        if self.total_bought_qty > 0:
-            # Fraction of the bought stock that has been sold, capped at 1
-            # (orphan sales — e.g. pre-tracking stock — can push qty over).
-            sold_fraction = min(1.0, self.total_sold_qty / self.total_bought_qty)
-            cost_of_sold = self.total_bought_value * sold_fraction
-            buy_fee_share = self.buy_broker_fees * sold_fraction
-        else:
-            cost_of_sold = 0.0
-            buy_fee_share = 0.0
-        return (self.total_sold_value - cost_of_sold - buy_fee_share
-                - self.sell_broker_fees - self.modification_fees
-                - self.sales_tax_paid)
+        # Fraction of the bought stock that has been sold, capped at 1.
+        sold_fraction = min(1.0, self.total_sold_qty / self.total_bought_qty)
+        cost_of_sold = self.total_bought_value * sold_fraction
+        buy_fee_share = self.buy_broker_fees * sold_fraction
+        # Orphan sales (units sold beyond tracked buys, e.g. pre-tracking
+        # stock) have no cost basis, so only the matched share of the
+        # sale revenue and its sell-side fees counts toward P&L.
+        matched = min(1.0, self.total_bought_qty / self.total_sold_qty)
+        return matched * (self.total_sold_value - self.sell_broker_fees
+                          - self.modification_fees - self.sales_tax_paid) \
+            - cost_of_sold - buy_fee_share
 
     @property
     def total_invested(self) -> float:
