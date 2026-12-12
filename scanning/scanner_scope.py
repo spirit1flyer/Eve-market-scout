@@ -44,6 +44,8 @@ async def scope_orders(
         print(f"[Scope] {hub_key}: no star map - falling back to high-sec in region")
         return hub_orders, await _region_highsec(client, hub_orders, cfg, update, pct)
 
+    _fill_system_cache(client, near)
+
     all_orders = list(hub_orders)
     if include_nearby:
         fetched_regions = set() if is_structure else {cfg["region_id"]}
@@ -69,6 +71,19 @@ async def scope_orders(
           f"{len(in_scope)}/{len(all_orders)} orders in scope "
           f"(nearby regions {'fetched' if include_nearby else 'skipped - Hub Only'})")
     return all_orders, in_scope
+
+
+def _fill_system_cache(client, system_ids) -> None:
+    """Scanners read system names/security from client.system_cache, which the
+    old ESI high-sec check used to fill. Fill it from the star map instead."""
+    from core import stargate_map
+    cache = client.system_cache
+    for sid in system_ids:
+        if sid not in cache:
+            info = stargate_map.system_info(sid)
+            if info:
+                cache[sid] = info
+    client.valid_systems.update(system_ids)
 
 
 async def _region_highsec(client, orders, cfg, update, pct) -> list[dict]:

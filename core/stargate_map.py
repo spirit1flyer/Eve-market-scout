@@ -27,7 +27,7 @@ MAP_FILE = get_data_dir() / "stargate_map.json"
 MAP_MAX_AGE_DAYS = 90
 
 _lock = threading.Lock()
-_map: Optional[dict] = None  # {"fetched": epoch, "systems": {sid: [region, sec]}, "gates": {sid: [sid,...]}}
+_map: Optional[dict] = None  # {"fetched": epoch, "systems": {sid: [region, sec, name]}, "gates": {sid: [sid,...]}}
 _last_failed_at = 0.0
 _RETRY_AFTER_FAILURE_S = 3600
 
@@ -39,6 +39,7 @@ def _parse(systems_csv: str, jumps_csv: str) -> dict:
     for row in csv.DictReader(io.StringIO(systems_csv)):
         systems[int(row["solarSystemID"])] = [
             int(row["regionID"]), float(row["security"]),
+            row.get("solarSystemName") or f"System {row['solarSystemID']}",
         ]
     gates: Dict[int, list] = {}
     for row in csv.DictReader(io.StringIO(jumps_csv)):
@@ -54,9 +55,14 @@ def _load_disk() -> Optional[dict]:
     try:
         with open(MAP_FILE, "r", encoding="utf-8") as f:
             raw = json.load(f)
+        systems = {int(k): v for k, v in raw["systems"].items()}
+        # Pre-4.0.1 files had no system names: treat as stale so it re-downloads.
+        fetched = float(raw["fetched"])
+        if systems and len(next(iter(systems.values()))) < 3:
+            fetched = 0.0
         return {
-            "fetched": float(raw["fetched"]),
-            "systems": {int(k): v for k, v in raw["systems"].items()},
+            "fetched": fetched,
+            "systems": systems,
             "gates": {int(k): v for k, v in raw["gates"].items()},
         }
     except FileNotFoundError:
@@ -163,3 +169,14 @@ def region_of(system_id: int) -> Optional[int]:
         data = _map
     info = data["systems"].get(system_id) if data else None
     return info[0] if info else None
+
+
+def system_info(system_id: int) -> Optional[dict]:
+    """{"name", "security"} for a system, in client.system_cache's shape. None if no map."""
+    with _lock:
+        data = _map
+    info = data["systems"].get(system_id) if data else None
+    if not info:
+        return None
+    name = info[2] if len(info) > 2 else f"System {system_id}"
+    return {"security": info[1], "name": name}

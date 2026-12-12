@@ -1059,11 +1059,12 @@ class WatchlistTabManager:
         # Build lookup: type_id -> (lowest sell price, quantity at that price)
         _ts = _pt.perf_counter()
         sell_data = {}  # type_id -> {"price": float, "qty": int, "system_id": int}
+        watched = self.watchlist  # only watched types matter (UI-thread cost)
         for order in orders:
-            if order.get("is_buy_order"):
-                continue  # Skip buy orders
-
             type_id = order["type_id"]
+            if type_id not in watched or order.get("is_buy_order"):
+                continue
+
             price = order["price"]
             volume = order.get("volume_remain", 0)
 

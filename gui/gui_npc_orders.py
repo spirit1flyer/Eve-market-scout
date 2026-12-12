@@ -908,10 +908,12 @@ class NPCOrdersTabManager:
             return
 
         sell_volumes = {}
+        tracked = self.orders  # only tracked types matter (UI-thread cost)
         for order in orders:
-            if order.get("is_buy_order"):
+            type_id = order["type_id"]
+            if type_id not in tracked or order.get("is_buy_order"):
                 continue
-            volumes = sell_volumes.setdefault(order["type_id"], {})
+            volumes = sell_volumes.setdefault(type_id, {})
             price = order["price"]
             volumes[price] = volumes.get(price, 0) + order.get("volume_remain", 0)
 
