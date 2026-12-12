@@ -6,7 +6,8 @@ whose type_id is in the NPC Orders list, attaches the matching
 result per-character (`npc_sales_<character>.json`) so the ledger rolls
 forward beyond the ESI journal window.
 
-Display layer (the panel + treeview) lives in gui_npc_orders.py.
+Display layer: the panel is in gui_npc_orders_sales.py, the treeview in
+gui_npc_orders.py.
 """
 
 import json
