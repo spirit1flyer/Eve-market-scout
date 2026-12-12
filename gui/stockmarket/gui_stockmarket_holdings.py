@@ -4,29 +4,29 @@ Tracks items the user is actively invested in with ESI transaction sync:
 - Items manually added to watch
 - Automatic buy/sell detection from ESI wallet
 - Manual inventory entries
+
+This file is the table itself (drawing, sorting, live prices). Row actions are
+in gui_stockmarket_holdings_actions.py, ESI sync in _holdings_sync.py.
 """
 
 import tkinter as tk
-from tkinter import ttk, messagebox, simpledialog
+from tkinter import ttk
 from typing import Optional, Callable, Dict, List, TYPE_CHECKING
 
 from core.config import get_hub_config
-from sde.sde_manager import get_sde_manager
 from scanning.scanner_common import parse_history_stats
 from analytics.stockmarket_targets import stability_threshold_pct as _stab_pct
 
 # Import from split modules
-from gui.stockmarket.gui_stockmarket_holdings_data import HoldingEntry, HoldingsManager, net_unrealized
-from gui.stockmarket.gui_stockmarket_holdings_dialogs import (
-    RecordPurchaseDialog, RecordSaleDialog, HoldingDetailsDialog
-)
+from gui.stockmarket.gui_stockmarket_holdings_actions import HoldingsActionsMixin
+from gui.stockmarket.gui_stockmarket_holdings_sync import HoldingsSyncMixin
+from gui.stockmarket.gui_stockmarket_holdings_data import HoldingsManager, net_unrealized
 
 if TYPE_CHECKING:
     from analytics.historical_profiles import ProfileManager
-    from esi.esi_wallet import ESIWallet
 
 
-class HoldingsPanel:
+class HoldingsPanel(HoldingsActionsMixin, HoldingsSyncMixin):
     """Holdings sub-panel within a hub tab with ESI transaction sync."""
     
     def __init__(
@@ -192,136 +192,6 @@ class HoldingsPanel:
         _pt_total = _pt.perf_counter() - _pt0
         print(f"[PerfTimer] HoldingsPanel._sort_by column={column} total={_pt_total*1000:.0f}ms (includes refresh_display)")
     
-    def _on_double_click(self, event):
-        """Handle double-click to open price history graph."""
-        selected = self.tree.selection()
-        if not selected:
-            return
-
-        type_id = int(selected[0])
-        entry = self.holdings.get_item(type_id)
-        if not entry:
-            return
-
-        # Open price graph (same pattern as risk panels)
-        from analytics.graphing import show_price_graph
-        show_price_graph(
-            self.frame,
-            type_id=type_id,
-            type_name=entry.type_name,
-            region_id=self.region_id,
-            profiles=self.profiles,
-        )
-    
-    def _on_right_click(self, event):
-        """Show context menu."""
-        item = self.tree.identify_row(event.y)
-        if item:
-            if item not in self.tree.selection():
-                self.tree.selection_set(item)
-            self.context_menu.post(event.x_root, event.y_root)
-    
-    # === ESI Transaction Sync ===
-    
-    def sync_from_esi_wallet(self, wallet: "ESIWallet") -> dict:
-        """Sync holdings from ESI wallet transactions.
-        
-        Scans wallet.transactions for buy/sell matching items in holdings.
-        Only processes transactions not already tracked.
-        
-        Args:
-            wallet: ESIWallet instance with fetched transactions
-            
-        Returns:
-            Dict with counts: {buys_synced, sales_synced}
-        """
-        results = {"buys_synced": 0, "sales_synced": 0}
-        
-        if not wallet or not wallet.transactions:
-            return results
-        
-        sde = get_sde_manager()
-        holdings_type_ids = set(self.holdings.get_type_ids())
-        
-        if not holdings_type_ids:
-            return results
-        
-        # Filter to transactions at this hub's station
-        hub_transactions = [
-            t for t in wallet.transactions
-            if t.location_id == self.station_id
-        ]
-        
-        for tx in hub_transactions:
-            if tx.type_id not in holdings_type_ids:
-                continue
-            
-            type_name = sde.get_type_name(tx.type_id) or f"Type {tx.type_id}"
-            
-            if tx.is_buy:
-                # Buy transaction
-                entry = self.holdings.add_inventory(
-                    type_id=tx.type_id,
-                    type_name=type_name,
-                    quantity=tx.quantity,
-                    avg_cost=tx.unit_price,
-                    transaction_id=tx.transaction_id
-                )
-                # Check if it was actually new (not already processed)
-                if tx.transaction_id in entry.processed_buy_ids:
-                    if entry.processed_buy_ids[-1] == tx.transaction_id:
-                        # We just added it
-                        results["buys_synced"] += 1
-                        print(f"[Holdings] ESI buy: {type_name} x{tx.quantity} @ {tx.unit_price:.2f}")
-            else:
-                # Sell transaction
-                entry = self.holdings.record_sale(
-                    type_id=tx.type_id,
-                    quantity=tx.quantity,
-                    price_per_unit=tx.unit_price,
-                    transaction_id=tx.transaction_id
-                )
-                if entry and tx.transaction_id in entry.processed_sell_ids:
-                    if entry.processed_sell_ids[-1] == tx.transaction_id:
-                        results["sales_synced"] += 1
-                        print(f"[Holdings] ESI sale: {type_name} x{tx.quantity} @ {tx.unit_price:.2f}")
-        
-        if results["buys_synced"] > 0 or results["sales_synced"] > 0:
-            self._schedule_refresh()
-
-        return results
-    
-    def sync_from_orders(self, orders: List[dict]):
-        """Sync holdings from ESI order data (active orders count)."""
-        buy_counts: Dict[int, int] = {}
-        sell_counts: Dict[int, int] = {}
-        
-        sde = get_sde_manager()
-        
-        for order in orders:
-            type_id = order.get("type_id")
-            if not type_id:
-                continue
-            
-            if order.get("is_buy_order"):
-                buy_counts[type_id] = buy_counts.get(type_id, 0) + 1
-            else:
-                sell_counts[type_id] = sell_counts.get(type_id, 0) + 1
-        
-        # Update holdings
-        all_type_ids = set(buy_counts.keys()) | set(sell_counts.keys())
-        
-        for type_id in all_type_ids:
-            type_name = sde.get_type_name(type_id) or f"Type {type_id}"
-            self.holdings.update_from_orders(
-                type_id,
-                type_name,
-                buy_orders=buy_counts.get(type_id, 0),
-                sell_orders=sell_counts.get(type_id, 0)
-            )
-
-        self._schedule_refresh()
-
     # === Display ===
 
     def _schedule_refresh(self):
@@ -370,9 +240,9 @@ class HoldingsPanel:
     def refresh_display(self):
         """Refresh the holdings display.
 
-        Material filter is applied via check_material_risk() at line 331
-        which reads from the pre-populated session cache.  The cache is
-        managed by HubPanel.apply_material_filter().
+        Row color uses check_material_risk(), which reads from the
+        pre-populated session cache managed by
+        HubPanel.apply_material_filter().
         """
         import time as _pt
         _pt0 = _pt.perf_counter()
@@ -383,9 +253,6 @@ class HoldingsPanel:
         _step_tree_clear = _pt.perf_counter() - _ts
 
         _ts = _pt.perf_counter()
-        holdings = self.holdings.get_all()
-        self.count_label.configure(text=f"{len(holdings)} holdings")
-
         holdings = self.holdings.get_all()
         self.count_label.configure(text=f"{len(holdings)} holdings")
         _step_holdings_get = _pt.perf_counter() - _ts
@@ -612,20 +479,6 @@ class HoldingsPanel:
         
         return "trend_none"
     
-    def _check_material_risk(self, type_id: int) -> str:
-        """Check material correlation for risk adjustment.
-        
-        Returns 'low', 'medium', or 'skip'.
-        """
-        try:
-            from analytics.stockmarket_filters import check_material_risk
-            return check_material_risk(type_id, self.region_id)
-        except ImportError:
-            return "skip"
-        except Exception as e:
-            print(f"[Holdings] Material check error for {type_id}: {e}")
-            return "skip"
-    
     def _calculate_trend(
         self,
         type_id: int,
@@ -722,213 +575,6 @@ class HoldingsPanel:
         """Update live prices and refresh."""
         self.live_prices.update(prices)
         self.refresh_display()
-    
-    # === Context Menu Actions ===
-    
-    def _on_view_details(self):
-        """Show details dialog for selected item."""
-        selected = self.tree.selection()
-        if not selected:
-            return
-        
-        type_id = int(selected[0])
-        entry = self.holdings.get_item(type_id)
-        if entry:
-            HoldingDetailsDialog(self.frame, entry.type_name, entry)
-    
-    def _on_record_purchase(self):
-        """Record a manual purchase."""
-        selected = self.tree.selection()
-        if not selected:
-            messagebox.showinfo("Select Item", "Select an item to record a purchase.")
-            return
-        
-        type_id = int(selected[0])
-        entry = self.holdings.get_item(type_id)
-        if not entry:
-            return
-        
-        def on_save(tid: int, qty: int, price: float):
-            self.holdings.add_inventory(tid, entry.type_name, qty, price)
-            self.refresh_display()
-            self.set_status(f"Recorded purchase: {qty}x {entry.type_name} @ {price:,.2f}")
-        
-        RecordPurchaseDialog(
-            self.frame,
-            type_id=type_id,
-            type_name=entry.type_name,
-            current_qty=entry.quantity_held,
-            current_avg_cost=entry.average_cost,
-            on_save=on_save
-        )
-    
-    def _on_record_sale(self):
-        """Record a manual sale."""
-        selected = self.tree.selection()
-        if not selected:
-            messagebox.showinfo("Select Item", "Select an item to record a sale.")
-            return
-        
-        type_id = int(selected[0])
-        entry = self.holdings.get_item(type_id)
-        if not entry:
-            return
-        
-        if entry.quantity_held <= 0:
-            messagebox.showinfo("No Holdings", f"You don't hold any {entry.type_name} to sell.")
-            return
-        
-        def on_save(tid: int, qty: int, price: float):
-            self.holdings.record_sale(tid, qty, price)
-            self.refresh_display()
-            self.set_status(f"Recorded sale: {qty}x {entry.type_name} @ {price:,.2f}")
-        
-        RecordSaleDialog(
-            self.frame,
-            type_id=type_id,
-            type_name=entry.type_name,
-            current_qty=entry.quantity_held,
-            current_avg_cost=entry.average_cost,
-            on_save=on_save
-        )
-    
-    def _on_add_inventory(self):
-        """Add inventory dialog."""
-        selected = self.tree.selection()
-        
-        if selected:
-            type_id = int(selected[0])
-            entry = self.holdings.get_item(type_id)
-            if entry:
-                # Use the purchase dialog for existing items
-                self._on_record_purchase()
-                return
-        
-        # No selection - prompt for item
-        self.set_status("Select an item first, or add via Discovery scanner")
-    
-    def _on_set_avg_cost(self):
-        """Set average cost for selected item."""
-        selected = self.tree.selection()
-        if not selected:
-            return
-        
-        type_id = int(selected[0])
-        entry = self.holdings.get_item(type_id)
-        if not entry:
-            return
-        
-        cost_str = simpledialog.askstring(
-            "Set Average Cost",
-            f"New average cost for {entry.type_name}:",
-            initialvalue=f"{entry.average_cost:.2f}",
-            parent=self.frame
-        )
-        if not cost_str:
-            return
-        
-        try:
-            new_cost = float(cost_str.replace(",", ""))
-        except ValueError:
-            messagebox.showerror("Error", "Invalid cost")
-            return
-        
-        self.holdings.set_average_cost(type_id, new_cost)
-        self.refresh_display()
-        self.set_status(f"Updated avg cost for {entry.type_name}")
-    
-    def _on_set_quantity(self):
-        """Set quantity for selected item."""
-        selected = self.tree.selection()
-        if not selected:
-            return
-        
-        type_id = int(selected[0])
-        entry = self.holdings.get_item(type_id)
-        if not entry:
-            return
-        
-        qty_str = simpledialog.askstring(
-            "Set Quantity",
-            f"New quantity for {entry.type_name}:",
-            initialvalue=str(entry.quantity_held),
-            parent=self.frame
-        )
-        if not qty_str:
-            return
-        
-        try:
-            new_qty = int(qty_str.replace(",", ""))
-        except ValueError:
-            messagebox.showerror("Error", "Invalid quantity")
-            return
-        
-        self.holdings.set_quantity(type_id, new_qty)
-        self.refresh_display()
-        self.set_status(f"Updated quantity for {entry.type_name}")
-    
-    def _on_remove(self):
-        """Remove selected items."""
-        selected = self.tree.selection()
-        if not selected:
-            return
-        
-        if len(selected) > 1:
-            msg = f"Remove {len(selected)} items from holdings?"
-        else:
-            entry = self.holdings.get_item(int(selected[0]))
-            name = entry.type_name if entry else "item"
-            msg = f"Remove {name} from holdings?"
-        
-        if not messagebox.askyesno("Confirm Remove", msg):
-            return
-        
-        for iid in selected:
-            self.holdings.remove(int(iid))
-        
-        self.refresh_display()
-        self.set_status(f"Removed {len(selected)} item(s)")
-    
-    def _on_copy_name(self):
-        """Copy item name to clipboard."""
-        selected = self.tree.selection()
-        if not selected:
-            return
-        
-        item = self.tree.item(selected[0])
-        name = item["values"][2]  # Name is now at index 2 (after signal + LI)
-        
-        self.frame.clipboard_clear()
-        self.frame.clipboard_append(name)
-        self.set_status(f"Copied: {name}")
-    
-    def _on_show_indicator_details(self):
-        """Show leading indicator details for the selected holding."""
-        selected = self.tree.selection()
-        if not selected:
-            return
-        
-        type_id = int(selected[0])
-        entry = self.holdings.get_item(type_id)
-        type_name = entry.type_name if entry else f"Type {type_id}"
-        
-        try:
-            from analytics import leading_indicators_storage
-            cache = leading_indicators_storage.load_for_region(
-                self.region_id
-            )
-            result = cache.get(type_id)
-        except Exception as e:
-            print(f"[Holdings] LI details lookup error: {e}")
-            result = None
-        
-        from gui.gui_indicator_help import show_indicator_details_dialog
-        show_indicator_details_dialog(self.frame, type_name, result, type_id, self.region_id)
-    
-    def _on_indicator_help(self):
-        """Show the general indicator reference dialog."""
-        from gui.gui_indicator_help import show_indicator_help_dialog
-        show_indicator_help_dialog(self.frame)
     
     def _format_isk(self, value: float) -> str:
         """Format ISK value."""
