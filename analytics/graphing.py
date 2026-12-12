@@ -248,7 +248,7 @@ class PriceGraphDialog:
             self._li_status_var.set(
                 "Leading Indicator: no data (under ~60 days history)"
             )
-            self._li_details_btn.configure(state=tk.DISABLED)
+            self._li_details_btn.configure(state=tk.NORMAL)  # materials
             return
         
         if not result.flags:
@@ -278,7 +278,8 @@ class PriceGraphDialog:
         """Open the per-item indicator details dialog."""
         from gui.gui_indicator_help import show_indicator_details_dialog
         show_indicator_details_dialog(
-            self.popup, self.type_name, self._li_result
+            self.popup, self.type_name, self._li_result,
+            self.type_id, self.region_id,
         )
     
     def _load_data(self):

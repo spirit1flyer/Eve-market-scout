@@ -187,6 +187,34 @@ and range. Market is behaving normally.
 
 
 ==========================================================
+M- / M+  MATERIALS
+==========================================================
+Shown beside the letters above, so a cell can read "A M-".
+
+Compares what the item's build materials cost in Jita over the last
+30 days with 3-6 months ago, and where the item's own price sits in
+its past year. Materials tend to move first and the item follows.
+
+M-  Warning. Removes the [B] signal; does not change the risk tab.
+  Avoid       Materials falling, item mid-range or high.
+  Wait        Materials falling, item already low.
+  Don't buy   Materials rising, but the item is near its yearly high.
+  Caution     Materials steady and item not cheap, or the item has
+              already risen along with its materials.
+
+M+  Support.
+  Buy/Hold    Materials rising, item not expensive and not risen yet.
+
+No M means either materials are steady and the item is cheap, or it
+could not be checked (not manufactured, or too few trades). Right-
+click, "Show Indicator Details" says which.
+
+When replayed on two years of Amarr prices, the warnings held up
+throughout. M+ was strong until late 2025 and weak since, so treat
+it as "not falling" more than as a promise of a rise.
+
+
+==========================================================
 Notes
 ==========================================================
 - Recomputed once per day per hub on first scan.
@@ -196,7 +224,8 @@ Notes
   by the priority order above (W beats w beats C beats B/A).
 - Right-click any row and pick "Show Indicator Details" to see
   the underlying labels (price/volume/order/spread/compression
-  trends) and every flag firing for that specific item.
+  trends), every flag firing, and the material costs for that
+  specific item.
 """
 
 
@@ -250,10 +279,13 @@ def show_indicator_details_dialog(
     parent: tk.Misc,
     item_name: str,
     result,
+    type_id: Optional[int] = None,
+    region_id: Optional[int] = None,
 ):
     """Show a modal with per-item indicator details.
 
     result: a LeadingIndicatorResult, or None if no data is cached.
+    type_id / region_id: when given, adds the Materials section.
     """
     dlg = tk.Toplevel(parent)
     dlg.title(f"Indicator Details: {item_name}")
@@ -282,6 +314,21 @@ def show_indicator_details_dialog(
         font=("Segoe UI", 13, "bold"),
     ).pack(anchor="w", pady=(0, 8))
 
+    def finish():
+        """Add the Materials section and size the window."""
+        if type_id is not None and region_id is not None:
+            from gui.gui_material_panel import add_material_section
+
+            def refit():
+                inner.update_idletasks()
+                # make_scrollable's canvas does not ask for content height.
+                fit_window(
+                    dlg, min_width=max(640, inner.winfo_reqwidth() + 30),
+                    min_height=inner.winfo_reqheight() + 60,
+                )
+            add_material_section(frame, type_id, region_id, on_ready=refit)
+        fit_window(dlg, min_width=520)
+
     if result is None:
         ttk.Label(
             frame,
@@ -291,7 +338,7 @@ def show_indicator_details_dialog(
                   "has not yet run for this hub."),
             justify="left",
         ).pack(anchor="w")
-        fit_window(dlg, min_width=520)
+        finish()
         return
 
     # Section: underlying labels
@@ -343,4 +390,4 @@ def show_indicator_details_dialog(
                 font=("Consolas", 10),
             ).pack(anchor="w")
 
-    fit_window(dlg, min_width=520)
+    finish()

@@ -923,7 +923,7 @@ class HoldingsPanel:
             result = None
         
         from gui.gui_indicator_help import show_indicator_details_dialog
-        show_indicator_details_dialog(self.frame, type_name, result)
+        show_indicator_details_dialog(self.frame, type_name, result, type_id, self.region_id)
     
     def _on_indicator_help(self):
         """Show the general indicator reference dialog."""

@@ -5,11 +5,13 @@ Contains:
 - RiskCategoryPanel: Panel for Low/Medium/High risk tabs
 """
 
+import threading
 import tkinter as tk
 from tkinter import ttk
 from typing import Optional, Callable, List, Dict, TYPE_CHECKING
 
 from core.config import get_hub_config
+from core.tk_queue import submit
 from analytics.historical_profiles import ProfileManager, YearlyStats
 from analytics.stockmarket_targets import stability_threshold_pct as _stab_pct
 
@@ -63,6 +65,9 @@ class RiskCategoryPanel:
         # Live prices
         self.live_prices: Dict[int, float] = {}
         
+        # Material outlooks by type_id; None = still being computed
+        self.outlooks: Optional[dict] = None
+        
         # Create UI
         self.frame = ttk.Frame(parent)
         self.frame.pack(fill=tk.BOTH, expand=True)
@@ -115,7 +120,7 @@ class RiskCategoryPanel:
         # Column config: (id, title, width, anchor)
         self.col_config = [
             ("sig", "Signal", 50, tk.CENTER),
-            ("li", "LI", 32, tk.CENTER),
+            ("li", "LI", 50, tk.CENTER),
             ("profit", "Profit", 70, tk.E),
             ("name", "Item Name", 180, tk.W),
             ("qty", "Qty", 50, tk.E),
@@ -303,7 +308,9 @@ class RiskCategoryPanel:
             result = None
         
         from gui.gui_indicator_help import show_indicator_details_dialog
-        show_indicator_details_dialog(self.frame, type_name, result)
+        show_indicator_details_dialog(
+            self.frame, type_name, result, type_id, self.region_id
+        )
     
     def _on_indicator_help(self):
         """Show the general indicator reference dialog."""
@@ -546,6 +553,9 @@ class RiskCategoryPanel:
         sde = get_sde_manager()
 
         # Build rows (insertion happens via _chunked_insert below)
+        shown_outlooks = self._use_cached_outlooks(
+            [item["profile"].type_id for item in items_to_show], fetch=True
+        )
         rows = []
         for item in items_to_show:
             profile = item["profile"]
@@ -555,24 +565,10 @@ class RiskCategoryPanel:
 
             type_name = sde.get_type_name(profile.type_id) or f"Type {profile.type_id}"
 
-            # Determine signal and profit separately
-            sig = ""
-            profit_str = "--"
-            if current_price > 0 and self.filters:
-                signal_result = self.filters.calculate_signal_profit(
-                    current_price, profile.buy_target, profile.sell_target
-                )
-                if signal_result:
-                    signal_type, profit = signal_result
-                    sig = f"[{signal_type}]"
-                    sign = "+" if profit > 0 else "-"
-                    profit_str = f"{sign}{format_isk(abs(profit))}"
-            elif current_price > 0:
-                # Fallback if no filters
-                if current_price < profile.buy_target:
-                    sig = "[B]"
-                elif current_price > profile.sell_target:
-                    sig = "[S]"
+            sig, profit_str = self._row_signal(
+                profile.type_id, current_price,
+                profile.buy_target, profile.sell_target,
+            )
 
             # Format trend
             if trend_pct is not None:
@@ -580,17 +576,9 @@ class RiskCategoryPanel:
             else:
                 trend_str = "--"
 
-            # Leading indicator letter (worst flag wins, blank if no data)
-            from gui.gui_indicator_help import get_indicator_letter
-            li_result = li_cache.get(profile.type_id)
-            li_letter = (
-                get_indicator_letter(li_result.flags)
-                if li_result else ""
-            )
-
             values = (
                 sig,
-                li_letter,
+                self._li_text(profile.type_id),
                 profit_str,
                 type_name,
                 "--",  # qty
@@ -611,6 +599,8 @@ class RiskCategoryPanel:
         self.count_label.configure(text=f"{len(rows)} items")
 
         def _on_done():
+            if self.outlooks is not shown_outlooks:
+                self.update_prices_only()  # outlooks landed mid-insert
             if self.sort_manager.primary:
                 self.sort_manager.apply_sort(self.tree)
                 self.sort_manager.update_headers(self.tree, self.col_titles)
@@ -659,6 +649,9 @@ class RiskCategoryPanel:
         self._li_cache_for_trend = li_cache
 
         # Build rows (insertion happens via _chunked_insert below)
+        shown_outlooks = self._use_cached_outlooks(
+            [item["profile"].type_id for item in items]
+        )
         rows = []
         # Exact targets per row for update_prices_only (display text is rounded).
         self._row_raw = {}
@@ -672,35 +665,14 @@ class RiskCategoryPanel:
             trend_tag = item["trend_tag"]
             trend_pct = item.get("trend_pct")
 
-            # Determine signal and profit
-            sig = ""
-            profit_str = "--"
-            if current_price > 0 and self.filters:
-                signal_result = self.filters.calculate_signal_profit(
-                    current_price, profile.buy_target, profile.sell_target
-                )
-                if signal_result:
-                    signal_type, profit = signal_result
-                    sig = f"[{signal_type}]"
-                    sign = "+" if profit > 0 else "-"
-                    profit_str = f"{sign}{format_isk(abs(profit))}"
-            elif current_price > 0:
-                if current_price < profile.buy_target:
-                    sig = "[B]"
-                elif current_price > profile.sell_target:
-                    sig = "[S]"
-
-            # Leading indicator letter (worst flag wins, blank if no data)
-            from gui.gui_indicator_help import get_indicator_letter
-            li_result = li_cache.get(profile.type_id)
-            li_letter = (
-                get_indicator_letter(li_result.flags)
-                if li_result else ""
+            sig, profit_str = self._row_signal(
+                profile.type_id, current_price,
+                profile.buy_target, profile.sell_target,
             )
 
             values = (
                 sig,
-                li_letter,
+                self._li_text(profile.type_id),
                 profit_str,
                 type_name,
                 "--",  # qty
@@ -721,6 +693,8 @@ class RiskCategoryPanel:
         self.count_label.configure(text=f"{len(rows)} items")
 
         def _on_done():
+            if self.outlooks is not shown_outlooks:
+                self.update_prices_only()  # outlooks landed mid-insert
             if self.sort_manager.primary:
                 self.sort_manager.apply_sort(self.tree)
                 self.sort_manager.update_headers(self.tree, self.col_titles)
@@ -784,32 +758,85 @@ class RiskCategoryPanel:
                 p_low = 0
                 p_high = 0
             
-            # Calculate signal and profit
-            sig = ""
-            profit_str = "--"
-            if current_price > 0 and p_low > 0 and p_high > 0:
-                if self.filters:
-                    signal_result = self.filters.calculate_signal_profit(
-                        current_price, p_low, p_high
-                    )
-                    if signal_result:
-                        signal_type, profit = signal_result
-                        sig = f"[{signal_type}]"
-                        sign = "+" if profit > 0 else "-"
-                        profit_str = f"{sign}{format_isk(abs(profit))}"
-                else:
-                    # Fallback if no filters
-                    if current_price < p_low:
-                        sig = "[B]"
-                    elif current_price > p_high:
-                        sig = "[S]"
+            sig, profit_str = self._row_signal(
+                type_id, current_price, p_low, p_high
+            )
             
             # Update only the columns that depend on live price
             values[0] = sig  # signal (col 0)
             values[2] = profit_str  # profit (col 2 after LI insertion)
             values[8] = format_isk(current_price) if current_price > 0 else "--"  # current price (col 8)
             
+            values[1] = self._li_text(type_id)  # outlooks can land late
+            
             self.tree.item(iid, values=values)
+    
+    def _use_cached_outlooks(self, type_ids, fetch=False) -> Optional[dict]:
+        """Adopt already-computed material outlooks if they cover the rows.
+        
+        fetch: compute missing ones in the background. The async hub refresh
+        does that itself; the panel's own Refresh button needs it here.
+        """
+        from analytics.material_outlook import get_outlooks, peek_outlooks
+        cached = peek_outlooks(self.region_id)
+        self.outlooks = (
+            cached if all(t in cached for t in type_ids) else None
+        )
+        if fetch and self.outlooks is None:
+            gen = self._populate_gen
+            
+            def work():
+                try:
+                    found = get_outlooks(
+                        type_ids, self.region_id, label=self.hub_key
+                    )
+                except Exception as e:
+                    print(f"[MaterialOutlook] {self.hub_key}: FAILED {e}")
+                    found = {}
+                submit(lambda: gen == self._populate_gen
+                       and self.set_outlooks(found))
+            
+            threading.Thread(target=work, daemon=True).start()
+        return self.outlooks
+    
+    def set_outlooks(self, outlooks: dict):
+        """Apply freshly computed material outlooks to the shown rows."""
+        self.outlooks = outlooks
+        self.update_prices_only()
+        if self.sort_manager.primary:
+            self.sort_manager.apply_sort(self.tree)
+    
+    def _li_text(self, type_id: int) -> str:
+        """LI cell: worst market flag, plus M-/M+ from material costs."""
+        from gui.gui_indicator_help import get_indicator_letter
+        li_result = self._li_lookup(type_id)
+        letter = get_indicator_letter(li_result.flags) if li_result else ""
+        outlook = (self.outlooks or {}).get(type_id)
+        return f"{letter} {outlook.li_mark if outlook else ''}".strip()
+    
+    def _row_signal(self, type_id: int, price: float, low: float,
+                    high: float) -> tuple:
+        """(signal, profit) text for a row.
+        
+        [B] is withheld while the material outlook is pending, and dropped
+        when the outlook argues against buying (Caleb, 2026-12-12).
+        """
+        if price <= 0 or low <= 0 or high <= 0:
+            return "", "--"
+        if price < low:
+            if self.outlooks is None:
+                return "", "--"
+            outlook = self.outlooks.get(type_id)
+            if outlook and outlook.blocks_buy:
+                return "", "--"
+        if not self.filters:
+            return ("[B]" if price < low else "[S]" if price > high else ""), "--"
+        result = self.filters.calculate_signal_profit(price, low, high)
+        if not result:
+            return "", "--"
+        signal, profit = result
+        sign = "+" if profit > 0 else "-"
+        return f"[{signal}]", f"{sign}{format_isk(abs(profit))}"
     
     def _parse_isk(self, value_str: str) -> float:
         """Parse ISK string back to float (e.g., '1.5M' -> 1500000)."""

@@ -278,6 +278,22 @@ class HubPanelRefreshMixin:
 
                 submit(lambda: self._apply_refresh_data(risk_data, after=after))
 
+                # M-/M+ in the LI column fills in after the table shows: the first
+                # pass of the day reads a year of prices (seconds), later
+                # ones hit the cache.
+                shown_ids = [
+                    i["type_id"] for items in risk_data.values() for i in items
+                ]
+                try:
+                    from analytics.material_outlook import get_outlooks
+                    outlooks = get_outlooks(
+                        shown_ids, self.region_id, label=self.hub_key
+                    )
+                except Exception as e:
+                    print(f"[MaterialOutlook] {self.hub_key}: FAILED {e}")
+                    outlooks = {}
+                submit(lambda: self._apply_outlooks(outlooks))
+
             except Exception as e:
                 print(
                     f"[StockMarket-{self.hub_key}] refresh_display_async ERROR: {e}"
@@ -288,6 +304,11 @@ class HubPanelRefreshMixin:
                     submit(after)
 
         threading.Thread(target=gather_data, daemon=True).start()
+
+    def _apply_outlooks(self, outlooks: dict):
+        """Main thread: hand material outlooks to the risk panels."""
+        for panel in self.risk_panels.values():
+            panel.set_outlooks(outlooks)
 
     def _get_trend_for_data(self, yearly_stats: dict, profile) -> str:
         """Determine trend from yearly stats (thread-safe, no UI calls).
