@@ -43,45 +43,48 @@ class HoldingsSyncMixin:
         if not holdings_type_ids:
             return results
         
-        # Filter to transactions at this hub's station
-        hub_transactions = [
-            t for t in wallet.transactions
-            if t.location_id == self.station_id
-        ]
+        # This hub's station only, oldest first: ESI returns newest first, and
+        # a sale applied before its own buy would leave sold stock on the
+        # books and count the whole sale as profit.
+        hub_transactions = sorted(
+            (t for t in wallet.transactions
+             if t.location_id == self.station_id),
+            key=lambda t: (t.date, not t.is_buy),
+        )
         
         for tx in hub_transactions:
             if tx.type_id not in holdings_type_ids:
+                continue
+            
+            held = self.holdings.get_item(tx.type_id)
+            processed = (held.processed_buy_ids if tx.is_buy
+                         else held.processed_sell_ids)
+            if tx.transaction_id in processed:
                 continue
             
             type_name = sde.get_type_name(tx.type_id) or f"Type {tx.type_id}"
             
             if tx.is_buy:
                 # Buy transaction
-                entry = self.holdings.add_inventory(
+                self.holdings.add_inventory(
                     type_id=tx.type_id,
                     type_name=type_name,
                     quantity=tx.quantity,
                     avg_cost=tx.unit_price,
                     transaction_id=tx.transaction_id
                 )
-                # Check if it was actually new (not already processed)
-                if tx.transaction_id in entry.processed_buy_ids:
-                    if entry.processed_buy_ids[-1] == tx.transaction_id:
-                        # We just added it
-                        results["buys_synced"] += 1
-                        print(f"[Holdings] ESI buy: {type_name} x{tx.quantity} @ {tx.unit_price:.2f}")
+                results["buys_synced"] += 1
+                print(f"[Holdings] ESI buy: {type_name} x{tx.quantity} @ {tx.unit_price:.2f}")
             else:
                 # Sell transaction
-                entry = self.holdings.record_sale(
+                self.holdings.record_sale(
                     type_id=tx.type_id,
                     quantity=tx.quantity,
                     price_per_unit=tx.unit_price,
                     transaction_id=tx.transaction_id
                 )
-                if entry and tx.transaction_id in entry.processed_sell_ids:
-                    if entry.processed_sell_ids[-1] == tx.transaction_id:
-                        results["sales_synced"] += 1
-                        print(f"[Holdings] ESI sale: {type_name} x{tx.quantity} @ {tx.unit_price:.2f}")
+                results["sales_synced"] += 1
+                print(f"[Holdings] ESI sale: {type_name} x{tx.quantity} @ {tx.unit_price:.2f}")
         
         if results["buys_synced"] > 0 or results["sales_synced"] > 0:
             self._schedule_refresh()
@@ -89,15 +92,18 @@ class HoldingsSyncMixin:
         return results
     
     def sync_from_orders(self, orders: List[dict]):
-        """Sync holdings from ESI order data (active orders count)."""
+        """Set each holding's open-order counts at this hub's station.
+        
+        `orders` must be the complete list of open orders (callers only sync
+        after a fully successful wallet refresh): a holding with none in it
+        goes to 0, so a sold or expired listing stops showing.
+        """
         buy_counts: Dict[int, int] = {}
         sell_counts: Dict[int, int] = {}
         
-        sde = get_sde_manager()
-        
         for order in orders:
             type_id = order.get("type_id")
-            if not type_id:
+            if not type_id or order.get("location_id") != self.station_id:
                 continue
             
             if order.get("is_buy_order"):
@@ -105,16 +111,20 @@ class HoldingsSyncMixin:
             else:
                 sell_counts[type_id] = sell_counts.get(type_id, 0) + 1
         
-        # Update holdings
-        all_type_ids = set(buy_counts.keys()) | set(sell_counts.keys())
-        
-        for type_id in all_type_ids:
-            type_name = sde.get_type_name(type_id) or f"Type {type_id}"
+        changed = False
+        for entry in self.holdings.get_all():
+            counts = (buy_counts.get(entry.type_id, 0),
+                      sell_counts.get(entry.type_id, 0))
+            if counts == (entry.active_buy_orders, entry.active_sell_orders):
+                continue
+            print(f"[Holdings] {entry.type_name}: open orders buy "
+                  f"{entry.active_buy_orders} -> {counts[0]}, sell "
+                  f"{entry.active_sell_orders} -> {counts[1]}")
             self.holdings.update_from_orders(
-                type_id,
-                type_name,
-                buy_orders=buy_counts.get(type_id, 0),
-                sell_orders=sell_counts.get(type_id, 0)
+                entry.type_id, entry.type_name,
+                buy_orders=counts[0], sell_orders=counts[1],
             )
+            changed = True
 
-        self._schedule_refresh()
+        if changed:
+            self._schedule_refresh()

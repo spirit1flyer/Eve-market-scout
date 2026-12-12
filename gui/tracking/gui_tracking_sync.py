@@ -293,6 +293,7 @@ class ESISyncManager:
                             orders_for_holdings = [
                                 {
                                     "type_id": o.type_id,
+                                    "location_id": o.location_id,
                                     "is_buy_order": o.is_buy_order,
                                     "price": o.price,
                                     "volume_remain": o.volume_remain,
